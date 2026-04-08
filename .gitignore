@@ -1,0 +1,12 @@
+.vscode/
+.env
+.env.*
+.pytest_cache/
+__pycache__/
+*.pyc
+outputs/model_artifacts/*.pkl
+outputs/model_artifacts/*.png
+outputs/model_artifacts/*.csv
+!outputs/.gitkeep
+!outputs/model_artifacts/.gitkeep
+.ipynb_checkpoints/
