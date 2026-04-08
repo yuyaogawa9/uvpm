@@ -60,7 +60,7 @@ def split_by_account(df, X, y, test_size):
             X.iloc[te], y.iloc[te], df.iloc[te])
 
 
-def run(model_name: str = "xgboost", abs_data_path: str = ABS_DATA_PATH):
+def run(model_name: str = "rf", abs_data_path: str = ABS_DATA_PATH):
     log.info(f"Training UVPM with model={model_name}")
 
     # ── Load & clean ──────────────────────────────────────────────────────────
