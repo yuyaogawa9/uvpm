@@ -5,7 +5,7 @@ Prepares master_dataset rows for UVPM training:
   - Drops accounts with missing vehicle make/model (can't anchor price)
   - Drops outlier retention rates outside [MIN_RETENTION_RATE, MAX_RETENTION_RATE]
   - Derives engineered features (vehicleAge, seasoningFrac, etc.)
-  - Builds and applies sponsor integer encoding
+  - Builds and applies label encodings for sponsor, vehicle model/manufacturer, geo
 
 Field renaming and type casting are done upstream by auto_abs_lease.
 """
@@ -20,6 +20,22 @@ from data.features import derive_features
 log = logging.getLogger(__name__)
 
 
+def _build_label_map(series: pd.Series) -> dict:
+    """Build a sorted str → int label map from a string series, ignoring nulls."""
+    values = sorted(series.dropna().astype(str).str.strip().str.lower().unique())
+    return {v: i for i, v in enumerate(values)}
+
+
+def _apply_label_map(series: pd.Series, label_map: dict) -> pd.Series:
+    """Map a string series to integers using label_map; unknowns → -1."""
+    return (
+        series.astype(str).str.strip().str.lower()
+        .map(label_map)
+        .fillna(-1)
+        .astype(int)
+    )
+
+
 def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     """
     Prepare a returned-accounts DataFrame (from load_training_data) for UVPM training.
@@ -32,15 +48,15 @@ def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 
     Returns
     -------
-    (df_clean, sponsor_map) : tuple
-        df_clean  — filtered, feature-engineered DataFrame ready for training
-        sponsor_map — str → int encoding built from training data
+    (df_clean, encoding_maps) : tuple
+        df_clean      — filtered, feature-engineered DataFrame ready for training
+        encoding_maps — dict of label maps keyed by:
+                          "sponsor", "vehicle_model", "vehicle_manufacturer", "obligor_geo"
     """
     df = df.copy()
     log.info(f"Preparing {len(df):,} rows for training")
 
     # ── 1. Drop missing vehicle make / model ──────────────────────────────────
-    # Vehicles without manufacturer or model name can't be reliably priced.
     name_cols = [c for c in ["vehicleManufacturerName", "vehicleModelName"] if c in df.columns]
     if name_cols:
         before = len(df)
@@ -50,7 +66,6 @@ def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
             log.info(f"Dropped {dropped:,} rows with missing vehicle make/model")
 
     # ── 2. Retention rate filter ──────────────────────────────────────────────
-    # retention = auction price / MSRP; extreme values signal data errors.
     if "totalLiquidationProceeds" in df.columns and "vehicleValueAmount" in df.columns:
         retention = df["totalLiquidationProceeds"] / df["vehicleValueAmount"].clip(lower=1)
         before = len(df)
@@ -66,7 +81,9 @@ def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     # ── 3. Derive engineered features ─────────────────────────────────────────
     df = derive_features(df)
 
-    # ── 4. Sponsor encoding ───────────────────────────────────────────────────
+    # ── 4. Build and apply label encodings ────────────────────────────────────
+
+    # Sponsor
     if "originatorName" in df.columns:
         df["sponsor"] = df["originatorName"].str.strip().str.lower().fillna("unknown")
     elif "cik" in df.columns:
@@ -74,9 +91,32 @@ def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     else:
         df["sponsor"] = "unknown"
 
-    sponsors = sorted(df["sponsor"].unique())
-    sponsor_map = {s: i for i, s in enumerate(sponsors)}
+    sponsor_map = _build_label_map(df["sponsor"])
     df["sponsorEncoded"] = df["sponsor"].map(sponsor_map).fillna(-1).astype(int)
+
+    # Vehicle model
+    vehicle_model_map: dict = {}
+    if "vehicleModelName" in df.columns:
+        vehicle_model_map = _build_label_map(df["vehicleModelName"])
+        df["vehicleModelEncoded"] = _apply_label_map(df["vehicleModelName"], vehicle_model_map)
+    else:
+        df["vehicleModelEncoded"] = -1
+
+    # Vehicle manufacturer
+    vehicle_manufacturer_map: dict = {}
+    if "vehicleManufacturerName" in df.columns:
+        vehicle_manufacturer_map = _build_label_map(df["vehicleManufacturerName"])
+        df["vehicleManufacturerEncoded"] = _apply_label_map(df["vehicleManufacturerName"], vehicle_manufacturer_map)
+    else:
+        df["vehicleManufacturerEncoded"] = -1
+
+    # Obligor geography
+    obligor_geo_map: dict = {}
+    if "obligorGeographicLocation" in df.columns:
+        obligor_geo_map = _build_label_map(df["obligorGeographicLocation"])
+        df["obligorGeoEncoded"] = _apply_label_map(df["obligorGeographicLocation"], obligor_geo_map)
+    else:
+        df["obligorGeoEncoded"] = -1
 
     # ── 5. Safety: drop rows where training target is missing or zero ─────────
     before = len(df)
@@ -85,5 +125,18 @@ def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     if dropped:
         log.info(f"Dropped {dropped:,} rows with missing/zero target")
 
-    log.info(f"Training set ready — {len(df):,} rows, {len(df.columns)} columns")
-    return df, sponsor_map
+    encoding_maps = {
+        "sponsor":              sponsor_map,
+        "vehicle_model":        vehicle_model_map,
+        "vehicle_manufacturer": vehicle_manufacturer_map,
+        "obligor_geo":          obligor_geo_map,
+    }
+
+    log.info(
+        f"Training set ready — {len(df):,} rows | "
+        f"sponsors: {len(sponsor_map)} | "
+        f"models: {len(vehicle_model_map)} | "
+        f"manufacturers: {len(vehicle_manufacturer_map)} | "
+        f"geos: {len(obligor_geo_map)}"
+    )
+    return df, encoding_maps

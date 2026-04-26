@@ -10,7 +10,7 @@ Usage
 -----
     # After champion is identified in notebook:
     from models.uvpm import UVPM
-    uvpm = UVPM.from_champion("outputs/model_artifacts/champion_xgboost.pkl")
+    uvpm = UVPM.from_champion("outputs/model_artifacts/champion_xgboost.pkl", encoding_maps)
 
     # Score active leases
     spot_prices = uvpm.predict_spot(df_active)
@@ -38,7 +38,7 @@ class UVPM:
 
     Handles:
       - Feature preparation via build_uvpm_features()
-      - Sponsor encoding using the training-time sponsor map
+      - Label encoding for sponsor, vehicle model/manufacturer, geo using training-time maps
       - Spot price assignment strategy:
           Return terminations  → observed totalLiquidationProceeds
           All other rows       → model prediction
@@ -46,20 +46,35 @@ class UVPM:
 
     ARTIFACT_NAME = "uvpm.pkl"
 
-    def __init__(self, model, sponsor_map: dict, feature_cols: list):
-        self._model       = model
-        self._sponsor_map = sponsor_map
+    def __init__(self, model, encoding_maps: dict, feature_cols: list):
+        self._model        = model
+        self._enc          = encoding_maps   # keys: sponsor, vehicle_model, vehicle_manufacturer, obligor_geo
         self._feature_cols = feature_cols
 
-    # ── Sponsor encoding ──────────────────────────────────────────────────────
+    # ── Label encoding helpers ────────────────────────────────────────────────
 
-    def _encode_sponsor(self, df: pd.DataFrame) -> pd.Series:
+    def _encode(self, series: pd.Series, map_key: str) -> pd.Series:
+        """Apply a training-time label map to a string series; unknowns → -1."""
+        label_map = self._enc.get(map_key, {})
+        return (
+            series.astype(str).str.strip().str.lower()
+            .map(label_map)
+            .fillna(-1)
+            .astype(int)
+        )
+
+    def _apply_encodings(self, df: pd.DataFrame) -> pd.DataFrame:
         sponsor_col = (
             df["originatorName"].str.strip().str.lower()
             if "originatorName" in df.columns
             else df.get("sponsor", pd.Series("unknown", index=df.index))
         )
-        return sponsor_col.map(self._sponsor_map).fillna(-1).astype(int)
+        df = df.copy()
+        df["sponsorEncoded"]          = self._encode(sponsor_col,                              "sponsor")
+        df["vehicleModelEncoded"]     = self._encode(df.get("vehicleModelName",     pd.Series("", index=df.index)), "vehicle_model")
+        df["vehicleManufacturerEncoded"] = self._encode(df.get("vehicleManufacturerName", pd.Series("", index=df.index)), "vehicle_manufacturer")
+        df["obligorGeoEncoded"]       = self._encode(df.get("obligorGeographicLocation", pd.Series("", index=df.index)), "obligor_geo")
+        return df
 
     # ── Core prediction ───────────────────────────────────────────────────────
 
@@ -71,8 +86,7 @@ class UVPM:
         ----------
         df : pd.DataFrame
             Master dataset rows (canonical field names, typed).
-            Engineered features (vehicleAge, seasoningFrac, etc.) are derived
-            here so callers can pass master_dataset directly.
+            Engineered features are derived here so callers can pass master_dataset directly.
 
         Returns
         -------
@@ -80,7 +94,7 @@ class UVPM:
             Predicted wholesale auction prices (same length as df).
         """
         work = derive_features(df)
-        work["sponsorEncoded"] = self._encode_sponsor(work)
+        work = self._apply_encodings(work)
         X    = build_uvpm_features(work)
         return np.array(self._model.predict(X)).clip(min=0)
 
@@ -138,9 +152,9 @@ class UVPM:
         path = path or os.path.join(MODEL_ARTIFACTS_DIR, self.ARTIFACT_NAME)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         joblib.dump({
-            "model":        self._model,
-            "sponsor_map":  self._sponsor_map,
-            "feature_cols": self._feature_cols,
+            "model":         self._model,
+            "encoding_maps": self._enc,
+            "feature_cols":  self._feature_cols,
         }, path)
         log.info(f"UVPM saved → {path}")
         return path
@@ -149,15 +163,18 @@ class UVPM:
     def load(cls, path: str | None = None) -> "UVPM":
         path = path or os.path.join(MODEL_ARTIFACTS_DIR, cls.ARTIFACT_NAME)
         data = joblib.load(path)
+        # backward compat: artifacts saved before encoding_maps was introduced
+        if "encoding_maps" not in data:
+            data["encoding_maps"] = {"sponsor": data.get("sponsor_map", {})}
         log.info(f"UVPM loaded from {path}")
         return cls(
-            model       = data["model"],
-            sponsor_map = data["sponsor_map"],
-            feature_cols= data["feature_cols"],
+            model         = data["model"],
+            encoding_maps = data["encoding_maps"],
+            feature_cols  = data["feature_cols"],
         )
 
     @classmethod
-    def from_champion(cls, champion_path: str, sponsor_map: dict) -> "UVPM":
+    def from_champion(cls, champion_path: str, encoding_maps: dict) -> "UVPM":
         """
         Wrap a champion model artifact saved by the notebook.
 
@@ -165,12 +182,13 @@ class UVPM:
         ----------
         champion_path : str
             Path to a joblib-saved model object (any BaseVehiclePriceModel).
-        sponsor_map : dict
-            Sponsor → integer mapping from training time.
+        encoding_maps : dict
+            Label maps from training time, keyed by:
+            "sponsor", "vehicle_model", "vehicle_manufacturer", "obligor_geo".
         """
         model = joblib.load(champion_path)
         return cls(
-            model        = model,
-            sponsor_map  = sponsor_map,
-            feature_cols = UVPM_FEATURES,
+            model         = model,
+            encoding_maps = encoding_maps,
+            feature_cols  = UVPM_FEATURES,
         )

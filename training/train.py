@@ -66,8 +66,8 @@ def run(model_name: str = "rf", master_dataset_path: str = MASTER_DATASET_PATH):
     log.info(f"Training UVPM with model={model_name}")
 
     # ── Load & prepare ────────────────────────────────────────────────────────
-    raw            = load_training_data(master_dataset_path)
-    df, sponsor_map = clean(raw)
+    raw                  = load_training_data(master_dataset_path)
+    df, encoding_maps    = clean(raw)
 
     # ── Features & target ─────────────────────────────────────────────────────
     X_all = build_uvpm_features(df)
@@ -99,7 +99,7 @@ def run(model_name: str = "rf", master_dataset_path: str = MASTER_DATASET_PATH):
     joblib.dump(sponsor_map, sponsor_map_path)
     log.info(f"Sponsor map saved → {sponsor_map_path}")
 
-    uvpm = UVPM.from_champion(model_path, sponsor_map)
+    uvpm = UVPM.from_champion(model_path, encoding_maps)
     uvpm_path = uvpm.save()
     log.info(f"Production UVPM saved → {uvpm_path}")
 
