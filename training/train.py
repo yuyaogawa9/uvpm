@@ -95,9 +95,9 @@ def run(model_name: str = "rf", master_dataset_path: str = MASTER_DATASET_PATH):
     model.save(model_path)
     log.info(f"Model saved → {model_path}")
 
-    sponsor_map_path = os.path.join(MODEL_ARTIFACTS_DIR, "sponsor_map.pkl")
-    joblib.dump(sponsor_map, sponsor_map_path)
-    log.info(f"Sponsor map saved → {sponsor_map_path}")
+    encoding_maps_path = os.path.join(MODEL_ARTIFACTS_DIR, "encoding_maps.pkl")
+    joblib.dump(encoding_maps, encoding_maps_path)
+    log.info(f"Encoding maps saved → {encoding_maps_path}")
 
     uvpm = UVPM.from_champion(model_path, encoding_maps)
     uvpm_path = uvpm.save()
