@@ -157,12 +157,13 @@ class XGBoostModel(BaseVehiclePriceModel):
         self._model  = None
 
     def fit(self, X_train, y_train, X_val, y_val):
-        self._model = xgb.XGBRegressor(**self._params)
-        self._model.fit(
-            X_train, y_train,
-            eval_set=[(X_val, y_val)],
-            verbose=False,
-        )
+        es = self._params.get("early_stopping_rounds")
+        xgb_params = {k: v for k, v in self._params.items() if k != "early_stopping_rounds"}
+        self._model = xgb.XGBRegressor(**xgb_params)
+        fit_kwargs = dict(eval_set=[(X_val, y_val)], verbose=False)
+        if es:
+            fit_kwargs["early_stopping_rounds"] = es
+        self._model.fit(X_train, y_train, **fit_kwargs)
 
     def predict(self, X):
         return self._model.predict(X).clip(min=0)
@@ -194,14 +195,19 @@ class LightGBMModel(BaseVehiclePriceModel):
             n_jobs=-1,
             random_state=42,
             verbose=-1,
+            early_stopping_rounds=40,
         )
         params.update(kwargs)
         self._params = params
         self._model  = None
 
     def fit(self, X_train, y_train, X_val, y_val):
-        callbacks = [lgb.early_stopping(40, verbose=False), lgb.log_evaluation(period=-1)]
-        self._model = lgb.LGBMRegressor(**self._params)
+        es = self._params.get("early_stopping_rounds", 40)
+        lgb_params = {k: v for k, v in self._params.items() if k != "early_stopping_rounds"}
+        callbacks = [lgb.log_evaluation(period=-1)]
+        if es:
+            callbacks.insert(0, lgb.early_stopping(es, verbose=False))
+        self._model = lgb.LGBMRegressor(**lgb_params)
         self._model.fit(
             X_train, y_train,
             eval_set=[(X_val, y_val)],

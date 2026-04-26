@@ -46,7 +46,7 @@ uvpm/
 ├── config.py                        # paths, constants, training filter thresholds
 ├── data/
 │   ├── loader.py                    # reads master_dataset.parquet; no raw scan
-│   ├── cleaner.py                   # training filters + feature derivation
+│   ├── cleaner.py                   # training filters + label encoding maps
 │   └── features.py                  # derive_features() + UVPM feature set
 ├── models/
 │   ├── base.py                      # abstract interface + EvalMetrics
@@ -82,8 +82,9 @@ python build_master.py                   # → master_dataset.parquet
 jupyter notebook notebooks/champion_selection.ipynb
 ```
 
-The notebook trains all candidates, compares them on test MAE, saves the
-champion artifact and wraps it in the production UVPM.
+The notebook trains all candidates, compares them on test MAE, selects the
+champion, then retrains it on the full dataset before saving the production
+artifact.
 
 **Step 3 — Or train directly from CLI**
 ```bash
@@ -91,6 +92,9 @@ python -m training.train --model xgboost
 # custom data path:
 python -m training.train --model xgboost --master-dataset-path /path/to/master_dataset.parquet
 ```
+
+The CLI follows the same two-phase process: split run for evaluation, then
+full-dataset retrain for the saved artifact.
 
 **Step 4 — Score a dataset**
 ```python
@@ -124,6 +128,24 @@ Thresholds are configurable via environment variables (see Configuration).
 
 ---
 
+## Training Process
+
+Training follows a two-phase approach to maximise data usage while preserving
+honest evaluation:
+
+1. **Split run** — data is split by account into train / val / test sets.
+   The model is fit on train with the val set used for early stopping
+   (gradient-boosting models). Test-set metrics are reported and never
+   influence training decisions.
+
+2. **Full-dataset retrain** — after evaluation, the champion is retrained on
+   all available data. For gradient-boosting models, `n_estimators` is pinned
+   to the best round found in the split run and early stopping is disabled,
+   so the full-data fit converges in the same number of steps. The production
+   artifact saved to disk is always the full-retrain model.
+
+---
+
 ## Spot Price Assignment
 
 `score_panel()` assigns a spot price to every row using the appropriate source:
@@ -133,26 +155,44 @@ Thresholds are configurable via environment variables (see Configuration).
 | Return termination (`status == 'returned'`, liquidation observed) | `totalLiquidationProceeds` — actual auction fact |
 | Active lease or other termination type | UVPM model prediction |
 
-`predict_spot()` calls `derive_features()` internally, so callers can pass
-`master_dataset` rows directly without pre-computing engineered features.
+`predict_spot()` calls `derive_features()` and applies all label encodings
+internally, so callers can pass `master_dataset` rows directly without
+pre-computing engineered features.
 
 ---
 
 ## Feature Set
 
-| Feature | Description |
-|---|---|
-| `vehicleValueAmount` | MSRP at origination ($) |
-| `vehicleModelYear` | Model year of vehicle |
-| `vehicleAge` | Years since model year at reporting date |
-| `vehicleTypeSUV` / `Truck` / `EV` / `Van` | Segment dummies from `vehicleTypeCode` |
-| `originalLoanTerm` | Original lease term (months) — proxy for trim/price tier |
-| `seasoningFrac` | Months elapsed / original term (0–1) |
-| `monthOnBooks` | Months since origination |
-| `remainingTermToMaturityNumber` | Months remaining until scheduled end |
-| `baseResidualAmount` | Pre-incentive residual value ($) |
-| `baseResidualPct` | Base residual / MSRP (0–1) |
-| `sponsorEncoded` | Integer label per originator, built from training data |
+All features are observable before lease termination (no post-disposition
+leakage). Date-dependent features (`vehicleAge`, `seasoningFrac`,
+`monthOnBooks`) use `reportingPeriodBeginningDate` when available (panel data)
+and fall back to `latestReportingDate` for master dataset rows.
+
+Categorical fields (`vehicleModelName`, `vehicleManufacturerName`,
+`obligorGeographicLocation`, originator name) are label-encoded at training
+time using sorted string → integer maps. Unseen values at inference time map
+to -1.
+
+| Feature | Source field(s) | Description |
+|---|---|---|
+| `vehicleValueAmount` | direct | MSRP at origination ($) |
+| `vehicleAge` | derived | Years since model year at reporting/scoring date |
+| `vehicleTypeSUV` | `vehicleTypeCode` | 1 if SUV; sedan/other = all zeros (baseline) |
+| `vehicleTypeTruck` | `vehicleTypeCode` | 1 if Truck |
+| `vehicleModelEncoded` | `vehicleModelName` | Label-encoded vehicle model (267 distinct values in training data) |
+| `vehicleManufacturerEncoded` | `vehicleManufacturerName` | Label-encoded manufacturer (13 distinct values) |
+| `originalLoanTerm` | direct | Original lease term (months) — proxy for trim/price tier |
+| `seasoningFrac` | derived | Months elapsed / original term (0–1) |
+| `monthOnBooks` | derived | Months since origination |
+| `remainingTermToMaturityNumber` | direct | Months remaining until scheduled end |
+| `baseResidualAmount` | direct | Lender's pre-incentive residual estimate ($) |
+| `baseResidualPct` | derived | Base residual / MSRP (0–1) |
+| `contractResidualAmount` | direct | Lessee buyout price stated in the contract ($) |
+| `contractResidualPct` | derived | Contract residual / MSRP (0–1) |
+| `residualEnhancement` | derived | (Contract residual − base residual) / MSRP — manufacturer subsidy signal |
+| `obligorCreditScore` | direct | Lessee credit score at origination (median-filled; null for World Omni) |
+| `obligorGeoEncoded` | `obligorGeographicLocation` | Label-encoded lessee state/region (57 distinct values) |
+| `sponsorEncoded` | `originatorName` | Label-encoded originator/sponsor |
 
 ---
 
@@ -162,10 +202,10 @@ After training, `outputs/model_artifacts/` contains:
 
 | File | Description |
 |---|---|
-| `uvpm.pkl` | Production UVPM (load with `UVPM.load()`) |
-| `uvpm_<model>.pkl` | Raw champion model |
-| `sponsor_map.pkl` | Sponsor → integer encoding from training data |
-| `model_comparison.csv` | All candidate metrics |
+| `uvpm.pkl` | Production UVPM (load with `UVPM.load()`) — full-dataset retrain |
+| `uvpm_<model>.pkl` | Raw champion model (full-dataset retrain) |
+| `encoding_maps.pkl` | All label encoding maps from training (sponsor, vehicle model, manufacturer, geo) |
+| `model_comparison.csv` | All candidate metrics from the split run |
 | `model_comparison.png` | Bar chart of test metrics |
 | `champion_residuals.png` | Residual analysis plots |
 | `champion_shap.png` | SHAP feature importance |

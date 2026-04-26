@@ -126,12 +126,6 @@ def derive_features(df: pd.DataFrame) -> pd.DataFrame:
     else:
         df["residualEnhancement"] = np.nan
 
-    # subventedFlag
-    if "subvented" in df.columns:
-        df["subventedFlag"] = (df["subvented"].astype(str).str.upper() == "Y").astype(int)
-    else:
-        df["subventedFlag"] = 0
-
     # Vehicle segment dummies from vehicleTypeCode
     vtype = (
         df["vehicleTypeCode"].astype(str)

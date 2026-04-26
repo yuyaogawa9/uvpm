@@ -88,11 +88,27 @@ def run(model_name: str = "rf", master_dataset_path: str = MASTER_DATASET_PATH):
     metrics = model.evaluate(X_test, y_test)
     log.info(f"Test metrics: {metrics}")
 
+    # ── Retrain on full dataset for production artifact ───────────────────────
+    # The split run gave us honest test metrics; now use all data so the
+    # production model sees every example.  For gradient-boosting models we
+    # pin n_estimators to the best round found during the split run and
+    # disable early stopping (val is now inside the training fold).
+    log.info("Retraining champion on full dataset for production artifact...")
+    prod_model = ModelCls()
+
+    inner  = model._model
+    best_n = getattr(inner, "best_iteration", None) or getattr(inner, "best_iteration_", None)
+    if best_n is not None and hasattr(prod_model, "_params"):
+        prod_model._params["n_estimators"]        = int(best_n) + 1
+        prod_model._params["early_stopping_rounds"] = 0  # disables for both XGBoost and LightGBM
+
+    prod_model.fit(X_all, y_all, X_val, y_val)
+
     # ── Save artifacts ────────────────────────────────────────────────────────
     os.makedirs(MODEL_ARTIFACTS_DIR, exist_ok=True)
 
     model_path = os.path.join(MODEL_ARTIFACTS_DIR, f"uvpm_{model_name}.pkl")
-    model.save(model_path)
+    prod_model.save(model_path)
     log.info(f"Model saved → {model_path}")
 
     encoding_maps_path = os.path.join(MODEL_ARTIFACTS_DIR, "encoding_maps.pkl")
