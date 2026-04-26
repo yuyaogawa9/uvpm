@@ -45,7 +45,7 @@ def synthetic_df():
         "remainingTermToMaturityNumber":      rng.uniform(0, 6, n),
         "reportingPeriodBeginningDate":       [base_date + pd.DateOffset(months=i % 36) for i in range(n)],
         "originationDate":                    [base_date - pd.DateOffset(months=24 + i % 12) for i in range(n)],
-        "avgLiquidationAmount":               rng.uniform(12_000, 55_000, n),
+        "totalLiquidationProceeds":               rng.uniform(12_000, 55_000, n),
         "zeroBalanceCode":                    np.full(n, 3.0),
         "status":                             ["returned"] * n,
         "originatorName":                     rng.choice(["BMW Financial Services", "Hyundai Motor Finance", "GM Financial"], n),
@@ -59,7 +59,7 @@ def X_y(synthetic_df):
         {"bmw financial services": 0, "hyundai motor finance": 1, "gm financial": 2}
     ).fillna(-1).astype(int)
     X = build_uvpm_features(df)
-    y = synthetic_df["avgLiquidationAmount"]
+    y = synthetic_df["totalLiquidationProceeds"]
     return X, y
 
 
@@ -179,7 +179,7 @@ def test_uvpm_score_panel_adds_columns(synthetic_df, X_y, tmp_path):
 
 
 def test_uvpm_observed_rows_use_liquidation(synthetic_df, X_y, tmp_path):
-    """Return rows (zeroBalanceCode==3) must use avgLiquidationAmount as spotPrice."""
+    """Return rows (zeroBalanceCode==3) must use totalLiquidationProceeds as spotPrice."""
     from models.uvpm import UVPM
     X, y  = X_y
     model = LinearRegressionModel()
@@ -194,7 +194,7 @@ def test_uvpm_observed_rows_use_liquidation(synthetic_df, X_y, tmp_path):
     observed = scored[scored["spotPriceSource"] == "observed"]
     np.testing.assert_allclose(
         observed["spotPrice"].values,
-        observed["avgLiquidationAmount"].values,
+        observed["totalLiquidationProceeds"].values,
     )
 
 

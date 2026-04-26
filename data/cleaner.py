@@ -51,8 +51,8 @@ def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 
     # ── 2. Retention rate filter ──────────────────────────────────────────────
     # retention = auction price / MSRP; extreme values signal data errors.
-    if "avgLiquidationAmount" in df.columns and "vehicleValueAmount" in df.columns:
-        retention = df["avgLiquidationAmount"] / df["vehicleValueAmount"].clip(lower=1)
+    if "totalLiquidationProceeds" in df.columns and "vehicleValueAmount" in df.columns:
+        retention = df["totalLiquidationProceeds"] / df["vehicleValueAmount"].clip(lower=1)
         before = len(df)
         mask = retention.between(MIN_RETENTION_RATE, MAX_RETENTION_RATE, inclusive="both")
         df = df[mask]
@@ -80,7 +80,7 @@ def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 
     # ── 5. Safety: drop rows where training target is missing or zero ─────────
     before = len(df)
-    df = df[df["avgLiquidationAmount"].notna() & (df["avgLiquidationAmount"] > 0)]
+    df = df[df["totalLiquidationProceeds"].notna() & (df["totalLiquidationProceeds"] > 0)]
     dropped = before - len(df)
     if dropped:
         log.info(f"Dropped {dropped:,} rows with missing/zero target")

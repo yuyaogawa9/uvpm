@@ -8,7 +8,7 @@ observed liquidation amounts from Return terminations in ABS filings.
 ## Problem
 
 Equity (market price vs remaining obligation) is a key predictor of lease
-termination behaviour. The observed auction price (`avgLiquidationAmount`)
+termination behaviour. The observed auction price (`totalLiquidationProceeds`)
 only exists after a vehicle is disposed — it is not available for active leases.
 
 **Solution**: train a regression model on Return terminations where auction
@@ -118,7 +118,7 @@ Before fitting, `data/cleaner.py` applies two filters on top of the
 | Filter | Rule | Rationale |
 |---|---|---|
 | Missing vehicle name | Drop if `vehicleManufacturerName` or `vehicleModelName` is null | Cannot anchor price without vehicle identity |
-| Retention rate bounds | Drop if `avgLiquidationAmount / vehicleValueAmount` < 15 % or > 100 % | Extreme ratios signal data errors or unusual disposal events |
+| Retention rate bounds | Drop if `totalLiquidationProceeds / vehicleValueAmount` < 15 % or > 100 % | Extreme ratios signal data errors or unusual disposal events |
 
 Thresholds are configurable via environment variables (see Configuration).
 
@@ -130,7 +130,7 @@ Thresholds are configurable via environment variables (see Configuration).
 
 | Account type | Source |
 |---|---|
-| Return termination (`status == 'returned'`, liquidation observed) | `avgLiquidationAmount` — actual auction fact |
+| Return termination (`status == 'returned'`, liquidation observed) | `totalLiquidationProceeds` — actual auction fact |
 | Active lease or other termination type | UVPM model prediction |
 
 `predict_spot()` calls `derive_features()` internally, so callers can pass

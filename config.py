@@ -32,7 +32,7 @@ TARGET_COL = "liquidationProceedsAmount"
 # Only Return terminations (zeroBalanceCode == 3) have observed auction prices
 RETURN_CODE = 3
 
-# Retention rate = avgLiquidationAmount / vehicleValueAmount.
+# Retention rate = totalLiquidationProceeds / vehicleValueAmount.
 # Rows outside [MIN_RETENTION_RATE, MAX_RETENTION_RATE] are extreme outliers
 # (data errors or unusual dispositions) and are dropped from training.
 MIN_RETENTION_RATE = float(os.environ.get("MIN_RETENTION_RATE", "0.15"))

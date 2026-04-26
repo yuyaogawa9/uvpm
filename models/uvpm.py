@@ -40,7 +40,7 @@ class UVPM:
       - Feature preparation via build_uvpm_features()
       - Sponsor encoding using the training-time sponsor map
       - Spot price assignment strategy:
-          Return terminations  → observed avgLiquidationAmount
+          Return terminations  → observed totalLiquidationProceeds
           All other rows       → model prediction
     """
 
@@ -90,7 +90,7 @@ class UVPM:
         """
         Assign spotPrice to every row using the correct source:
 
-          Return terminations (zeroBalanceCode == 3, avgLiquidationAmount observed)
+          Return terminations (zeroBalanceCode == 3, totalLiquidationProceeds observed)
               → observed auction price (ground truth, not model)
 
           All other rows (active leases + other termination types)
@@ -111,7 +111,7 @@ class UVPM:
 
         # ── Observed: Return dispositions ────────────────────────────────────
         zbc = pd.to_numeric(df.get("zeroBalanceCode", pd.Series(np.nan)), errors="coerce")
-        liq = pd.to_numeric(df.get("avgLiquidationAmount", pd.Series(np.nan)), errors="coerce")
+        liq = pd.to_numeric(df.get("totalLiquidationProceeds", pd.Series(np.nan)), errors="coerce")
 
         observed_mask = (zbc == 3) & liq.notna() & (liq > 0)
         spot[observed_mask.values] = liq[observed_mask].values

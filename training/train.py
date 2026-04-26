@@ -71,7 +71,7 @@ def run(model_name: str = "rf", master_dataset_path: str = MASTER_DATASET_PATH):
 
     # ── Features & target ─────────────────────────────────────────────────────
     X_all = build_uvpm_features(df)
-    y_all = df["avgLiquidationAmount"]
+    y_all = df["totalLiquidationProceeds"]
 
     # ── Split ─────────────────────────────────────────────────────────────────
     X_tv, y_tv, df_tv, X_test, y_test, _ = split_by_account(df, X_all, y_all, TEST_SIZE)

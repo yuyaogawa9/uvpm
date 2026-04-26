@@ -22,7 +22,7 @@ def load_training_data(
 
     Filters to:
       - status == 'returned'  (zeroBalanceCode == 3, vehicle sent to auction)
-      - avgLiquidationAmount is present and positive
+      - totalLiquidationProceeds is present and positive
 
     Returns
     -------
@@ -33,8 +33,8 @@ def load_training_data(
 
     mask = (
         (df["status"] == "returned")
-        & df["avgLiquidationAmount"].notna()
-        & (df["avgLiquidationAmount"] > 0)
+        & df["totalLiquidationProceeds"].notna()
+        & (df["totalLiquidationProceeds"] > 0)
     )
     out = df[mask].copy()
     log.info(

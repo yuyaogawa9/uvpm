@@ -4,7 +4,7 @@ data/features.py
 Feature engineering for the UVPM.
 
 All features must be observable BEFORE termination — no post-disposition
-data leakage. The target (avgLiquidationAmount) is excluded from features.
+data leakage. The target (totalLiquidationProceeds) is excluded from features.
 """
 
 import logging
@@ -19,7 +19,7 @@ log = logging.getLogger(__name__)
 UVPM_FEATURES = [
     # Vehicle identity & value
     "vehicleValueAmount",       # MSRP — depreciation base
-    "vehicleModelYear",         # vintage
+    # "vehicleModelYear",         # vintage
     "vehicleAge",               # years since model year at reporting date
     "vehicleTypeSUV",           # segment dummies
     "vehicleTypeTruck",
