@@ -159,11 +159,10 @@ class XGBoostModel(BaseVehiclePriceModel):
     def fit(self, X_train, y_train, X_val, y_val):
         es = self._params.get("early_stopping_rounds")
         xgb_params = {k: v for k, v in self._params.items() if k != "early_stopping_rounds"}
-        self._model = xgb.XGBRegressor(**xgb_params)
-        fit_kwargs = dict(eval_set=[(X_val, y_val)], verbose=False)
         if es:
-            fit_kwargs["early_stopping_rounds"] = es
-        self._model.fit(X_train, y_train, **fit_kwargs)
+            xgb_params["early_stopping_rounds"] = es  # constructor param in XGBoost >=1.6
+        self._model = xgb.XGBRegressor(**xgb_params)
+        self._model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
 
     def predict(self, X):
         return self._model.predict(X).clip(min=0)
