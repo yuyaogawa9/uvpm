@@ -1,17 +1,17 @@
 """
 training/train.py
 ~~~~~~~~~~~~~~~~~
-Standalone script to train the production UVPM using the champion
-model class identified in notebooks/champion_selection.ipynb.
+Standalone script to train the production UVPM from master_dataset.parquet.
 
 Usage
 -----
     python -m training.train
     python -m training.train --model xgboost
-    python -m training.train --model lightgbm --abs-data-path /path/to/raw
+    python -m training.train --model lightgbm --master-dataset-path /path/to/master_dataset.parquet
 """
 
 import argparse
+import importlib
 import logging
 import os
 import sys
@@ -22,10 +22,10 @@ import joblib
 from sklearn.model_selection import GroupShuffleSplit
 
 from config import (
-    ABS_DATA_PATH, MODEL_ARTIFACTS_DIR,
+    MASTER_DATASET_PATH, MODEL_ARTIFACTS_DIR,
     RANDOM_STATE, TEST_SIZE, VAL_SIZE,
 )
-from data.loader   import load_return_terminations
+from data.loader   import load_training_data
 from data.cleaner  import clean
 from data.features import build_uvpm_features
 from models.uvpm   import UVPM
@@ -37,34 +37,36 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 MODEL_REGISTRY = {
-    "linear":    "models.candidates.LinearRegressionModel",
-    "ridge":     "models.candidates.RidgeModel",
-    "elasticnet":"models.candidates.ElasticNetModel",
-    "rf":        "models.candidates.RandomForestModel",
-    "xgboost":   "models.candidates.XGBoostModel",
-    "lightgbm":  "models.candidates.LightGBMModel",
+    "linear":     "models.candidates.LinearRegressionModel",
+    "ridge":      "models.candidates.RidgeModel",
+    "elasticnet": "models.candidates.ElasticNetModel",
+    "rf":         "models.candidates.RandomForestModel",
+    "xgboost":    "models.candidates.XGBoostModel",
+    "lightgbm":   "models.candidates.LightGBMModel",
 }
 
 
 def import_model_cls(name: str):
     module_path, cls_name = MODEL_REGISTRY[name].rsplit(".", 1)
-    import importlib
     module = importlib.import_module(module_path)
     return getattr(module, cls_name)
 
 
 def split_by_account(df, X, y, test_size):
+    # Use (cik, assetNumber) as the group key — assetNumber is unique within a
+    # CIK but may collide across CIKs (different trusts).
+    groups = df["cik"].astype(str) + "|" + df["assetNumber"].astype(str)
     spl = GroupShuffleSplit(1, test_size=test_size, random_state=RANDOM_STATE)
-    tr, te = next(spl.split(df, groups=df["assetNumber"]))
+    tr, te = next(spl.split(df, groups=groups))
     return (X.iloc[tr], y.iloc[tr], df.iloc[tr],
             X.iloc[te], y.iloc[te], df.iloc[te])
 
 
-def run(model_name: str = "rf", abs_data_path: str = ABS_DATA_PATH):
+def run(model_name: str = "rf", master_dataset_path: str = MASTER_DATASET_PATH):
     log.info(f"Training UVPM with model={model_name}")
 
-    # ── Load & clean ──────────────────────────────────────────────────────────
-    raw           = load_return_terminations(abs_data_path)
+    # ── Load & prepare ────────────────────────────────────────────────────────
+    raw            = load_training_data(master_dataset_path)
     df, sponsor_map = clean(raw)
 
     # ── Features & target ─────────────────────────────────────────────────────
@@ -89,17 +91,14 @@ def run(model_name: str = "rf", abs_data_path: str = ABS_DATA_PATH):
     # ── Save artifacts ────────────────────────────────────────────────────────
     os.makedirs(MODEL_ARTIFACTS_DIR, exist_ok=True)
 
-    # Raw model
     model_path = os.path.join(MODEL_ARTIFACTS_DIR, f"uvpm_{model_name}.pkl")
     model.save(model_path)
     log.info(f"Model saved → {model_path}")
 
-    # Sponsor map
     sponsor_map_path = os.path.join(MODEL_ARTIFACTS_DIR, "sponsor_map.pkl")
     joblib.dump(sponsor_map, sponsor_map_path)
     log.info(f"Sponsor map saved → {sponsor_map_path}")
 
-    # Production UVPM wrapper
     uvpm = UVPM.from_champion(model_path, sponsor_map)
     uvpm_path = uvpm.save()
     log.info(f"Production UVPM saved → {uvpm_path}")
@@ -116,8 +115,8 @@ def run(model_name: str = "rf", abs_data_path: str = ABS_DATA_PATH):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Train UVPM")
+    parser = argparse.ArgumentParser(description="Train UVPM from master_dataset.parquet")
     parser.add_argument("--model", default="xgboost", choices=list(MODEL_REGISTRY.keys()))
-    parser.add_argument("--abs-data-path", default=ABS_DATA_PATH)
+    parser.add_argument("--master-dataset-path", default=MASTER_DATASET_PATH)
     args = parser.parse_args()
-    run(args.model, args.abs_data_path)
+    run(args.model, args.master_dataset_path)

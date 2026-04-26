@@ -13,8 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-from data.cleaner  import RENAME_MAP
-from data.features import build_uvpm_features, UVPM_FEATURES, get_feature_descriptions
+from data.features import build_uvpm_features, derive_features, UVPM_FEATURES, get_feature_descriptions
 from models.base   import EvalMetrics
 from models.candidates import (
     LinearRegressionModel, RidgeModel, XGBoostModel, ALL_CANDIDATES
@@ -25,35 +24,41 @@ from models.candidates import (
 
 @pytest.fixture
 def synthetic_df():
-    """Minimal cleaned DataFrame mimicking Return termination rows."""
+    """
+    Minimal master_dataset-style DataFrame mimicking returned accounts.
+    Includes the raw source fields so derive_features() can compute
+    vehicleAge, seasoningFrac, etc. during scoring.
+    """
     n = 200
     rng = np.random.default_rng(42)
+    base_date = pd.Timestamp("2022-06-01")
     return pd.DataFrame({
+        "cik":                                ["0001234567"] * n,
         "assetNumber":                        [f"A{i:04d}" for i in range(n)],
+        "vehicleManufacturerName":            rng.choice(["BMW", "Hyundai", "GM"], n),
+        "vehicleModelName":                   rng.choice(["X5", "Tucson", "Equinox"], n),
         "vehicleValueAmount":                 rng.uniform(25_000, 80_000, n),
         "vehicleModelYear":                   rng.integers(2018, 2024, n).astype(float),
-        "vehicleAge":                         rng.uniform(1, 5, n),
-        "vehicleTypeSUV":                     rng.integers(0, 2, n).astype(float),
-        "vehicleTypeTruck":                   rng.integers(0, 2, n).astype(float),
-        "vehicleTypeEV":                      rng.integers(0, 2, n).astype(float),
-        "vehicleTypeVan":                     rng.integers(0, 2, n).astype(float),
+        "vehicleTypeCode":                    rng.choice(["1", "2", "3", "4", "5"], n),
         "originalLoanTerm":                   rng.choice([24, 36, 39, 48], n).astype(float),
-        "seasoningFrac":                      rng.uniform(0.5, 1.0, n),
-        "monthOnBooks":                       rng.uniform(12, 48, n),
-        "remainingTermToMaturityNumber":      rng.uniform(0, 6, n),
         "baseResidualAmount":                 rng.uniform(10_000, 40_000, n),
-        "baseResidualPct":                    rng.uniform(0.40, 0.65, n),
-        "sponsorEncoded":                     rng.integers(0, 5, n).astype(float),
+        "remainingTermToMaturityNumber":      rng.uniform(0, 6, n),
+        "reportingPeriodBeginningDate":       [base_date + pd.DateOffset(months=i % 36) for i in range(n)],
+        "originationDate":                    [base_date - pd.DateOffset(months=24 + i % 12) for i in range(n)],
         "avgLiquidationAmount":               rng.uniform(12_000, 55_000, n),
         "zeroBalanceCode":                    np.full(n, 3.0),
-        "originatorName":                     rng.choice(["BMW", "Hyundai", "GM"], n),
-        "sponsor":                            rng.choice(["bmw", "hyundai", "gm financial"], n),
+        "status":                             ["returned"] * n,
+        "originatorName":                     rng.choice(["BMW Financial Services", "Hyundai Motor Finance", "GM Financial"], n),
     })
 
 
 @pytest.fixture
 def X_y(synthetic_df):
-    X = build_uvpm_features(synthetic_df)
+    df = derive_features(synthetic_df)
+    df["sponsorEncoded"] = df["originatorName"].str.strip().str.lower().map(
+        {"bmw financial services": 0, "hyundai motor finance": 1, "gm financial": 2}
+    ).fillna(-1).astype(int)
+    X = build_uvpm_features(df)
     y = synthetic_df["avgLiquidationAmount"]
     return X, y
 
@@ -70,8 +75,24 @@ def test_build_uvpm_features_no_nans(synthetic_df):
     assert X.isna().sum().sum() == 0
 
 
+def test_derive_features_computes_vehicle_age(synthetic_df):
+    df = derive_features(synthetic_df)
+    assert "vehicleAge" in df.columns
+    assert df["vehicleAge"].notna().all()
+    assert (df["vehicleAge"] >= 0).all()
+
+
+def test_derive_features_computes_seasoning(synthetic_df):
+    df = derive_features(synthetic_df)
+    assert "seasoningFrac" in df.columns
+    assert "monthOnBooks" in df.columns
+    assert df["seasoningFrac"].notna().all()
+
+
 def test_build_uvpm_features_fills_missing_col(synthetic_df):
-    df = synthetic_df.drop(columns=["vehicleAge"])
+    df = derive_features(synthetic_df)
+    df = df.drop(columns=["vehicleAge"])
+    df["sponsorEncoded"] = 0
     X  = build_uvpm_features(df)
     assert "vehicleAge" in X.columns
     assert X["vehicleAge"].isna().sum() == 0

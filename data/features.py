@@ -4,18 +4,18 @@ data/features.py
 Feature engineering for the UVPM.
 
 All features must be observable BEFORE termination — no post-disposition
-data leakage. The target (liquidationProceedsAmount) is excluded from features.
+data leakage. The target (avgLiquidationAmount) is excluded from features.
 """
 
 import logging
 import numpy as np
 import pandas as pd
 
+from config import VEHICLE_TYPE_MAP
+
 log = logging.getLogger(__name__)
 
 # ── Canonical UVPM feature set ────────────────────────────────────────────────
-# These are the features passed to every model in the champion comparison
-# and used by the final production UVPM.
 UVPM_FEATURES = [
     # Vehicle identity & value
     "vehicleValueAmount",       # MSRP — depreciation base
@@ -41,31 +41,95 @@ UVPM_FEATURES = [
 ]
 
 
-def build_uvpm_features(df: pd.DataFrame) -> pd.DataFrame:
+def derive_features(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Ensure all UVPM_FEATURES are present and finite.
-    Fills missing values with column medians (fit on training set).
+    Derive all engineered features from typed master_dataset fields.
+
+    Called both during training (clean()) and at score time (predict_spot()).
+    Does not touch sponsorEncoded — that requires the training-time sponsor map
+    and is handled separately by clean() / UVPM._encode_sponsor().
 
     Parameters
     ----------
     df : pd.DataFrame
-        Cleaned DataFrame from data/cleaner.py
+        Must contain canonical field names with correct dtypes (as produced
+        by auto_abs_lease.build_master / build_dataset).
 
     Returns
     -------
     pd.DataFrame
-        DataFrame with exactly UVPM_FEATURES columns, no NaNs.
+        Copy of df with vehicleAge, monthOnBooks, seasoningFrac,
+        baseResidualPct, vehicleType* dummies, and vehicleTypeLabel added.
+    """
+    df = df.copy()
+
+    # vehicleAge: years from model year to reporting date
+    if "reportingPeriodBeginningDate" in df.columns and "vehicleModelYear" in df.columns:
+        df["vehicleAge"] = (
+            df["reportingPeriodBeginningDate"].dt.year - df["vehicleModelYear"]
+            + df["reportingPeriodBeginningDate"].dt.month / 12
+        ).clip(lower=0)
+    else:
+        df["vehicleAge"] = np.nan
+
+    # monthOnBooks and seasoningFrac
+    if "originationDate" in df.columns and "reportingPeriodBeginningDate" in df.columns:
+        df["monthOnBooks"] = (
+            (df["reportingPeriodBeginningDate"].dt.to_period("M")
+             - df["originationDate"].dt.to_period("M"))
+            .apply(lambda x: x.n if pd.notna(x) else np.nan)
+            .clip(lower=0)
+        )
+        df["seasoningFrac"] = df["monthOnBooks"] / df["originalLoanTerm"].clip(lower=1)
+    else:
+        df["monthOnBooks"] = np.nan
+        df["seasoningFrac"] = np.nan
+
+    # baseResidualPct
+    if "baseResidualAmount" in df.columns and "vehicleValueAmount" in df.columns:
+        df["baseResidualPct"] = (
+            df["baseResidualAmount"] / df["vehicleValueAmount"].clip(lower=1)
+        ).clip(0, 1)
+    else:
+        df["baseResidualPct"] = np.nan
+
+    # Vehicle segment dummies from vehicleTypeCode
+    vtype = (
+        df["vehicleTypeCode"].astype(str)
+        if "vehicleTypeCode" in df.columns
+        else pd.Series("", index=df.index)
+    )
+    df["vehicleTypeSUV"]   = (vtype == "3").astype(int)
+    df["vehicleTypeTruck"] = (vtype == "2").astype(int)
+    df["vehicleTypeEV"]    = (vtype == "5").astype(int)
+    df["vehicleTypeVan"]   = (vtype == "4").astype(int)
+    df["vehicleTypeLabel"] = vtype.map(VEHICLE_TYPE_MAP).fillna("Other")
+
+    return df
+
+
+def build_uvpm_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Select and NaN-fill UVPM_FEATURES from a DataFrame that already has
+    derived features (vehicleAge, seasoningFrac, etc.) and sponsorEncoded.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Output of derive_features() with sponsorEncoded added.
+
+    Returns
+    -------
+    pd.DataFrame
+        Exactly UVPM_FEATURES columns, no NaNs.
     """
     out = df.copy()
-
-    # Fill any remaining NaNs with column medians
     for col in UVPM_FEATURES:
         if col not in out.columns:
             log.warning(f"Feature '{col}' missing — filling with 0")
             out[col] = 0
         median = out[col].median()
         out[col] = out[col].fillna(median if pd.notna(median) else 0)
-
     return out[UVPM_FEATURES]
 
 

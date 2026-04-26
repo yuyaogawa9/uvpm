@@ -9,7 +9,13 @@ Override via environment variables where noted.
 import os
 
 # ── Data source ───────────────────────────────────────────────────────────────
-# Root folder containing {cik}/*.parquet written by auto_abs_lease
+# Master dataset produced by auto_abs_lease build_master.py
+MASTER_DATASET_PATH = os.environ.get(
+    "MASTER_DATASET_PATH",
+    os.path.expanduser("~/lease-abs-data/processed/master_dataset.parquet"),
+)
+
+# Kept for backward-compatibility; no longer used in training
 ABS_DATA_PATH = os.environ.get(
     "ABS_DATA_PATH",
     "/Users/yuyaogawa/lease-abs-data/raw",
@@ -25,6 +31,12 @@ TARGET_COL = "liquidationProceedsAmount"
 # ── Training filter ───────────────────────────────────────────────────────────
 # Only Return terminations (zeroBalanceCode == 3) have observed auction prices
 RETURN_CODE = 3
+
+# Retention rate = avgLiquidationAmount / vehicleValueAmount.
+# Rows outside [MIN_RETENTION_RATE, MAX_RETENTION_RATE] are extreme outliers
+# (data errors or unusual dispositions) and are dropped from training.
+MIN_RETENTION_RATE = float(os.environ.get("MIN_RETENTION_RATE", "0.15"))
+MAX_RETENTION_RATE = float(os.environ.get("MAX_RETENTION_RATE", "1.00"))
 
 # ── Train / val / test split ──────────────────────────────────────────────────
 RANDOM_STATE = 42

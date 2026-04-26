@@ -1,165 +1,72 @@
 """
 data/cleaner.py
 ~~~~~~~~~~~~~~~
-Cleans raw ABS parquet data for UVPM training:
-  - Renames field variants across sponsors to canonical names
-  - Casts to correct dtypes
-  - Derives vehicle age and segment dummies
-  - Drops rows with missing target or key features
-  - Encodes sponsor as an integer label
+Prepares master_dataset rows for UVPM training:
+  - Drops accounts with missing vehicle make/model (can't anchor price)
+  - Drops outlier retention rates outside [MIN_RETENTION_RATE, MAX_RETENTION_RATE]
+  - Derives engineered features (vehicleAge, seasoningFrac, etc.)
+  - Builds and applies sponsor integer encoding
+
+Field renaming and type casting are done upstream by auto_abs_lease.
 """
 
 import logging
 import numpy as np
 import pandas as pd
 
-from config import TARGET_COL, VEHICLE_TYPE_MAP
+from config import MIN_RETENTION_RATE, MAX_RETENTION_RATE
+from data.features import derive_features
 
 log = logging.getLogger(__name__)
 
-# ── Field rename map ──────────────────────────────────────────────────────────
-# Different sponsors use slightly different XML field names.
-# Map all variants to a single canonical name.
-RENAME_MAP = {
-    # Origination
-    "acquisitionCost":               "originalLoanAmount",
-    "originalLeaseTermNumber":       "originalLoanTerm",
-    "scheduledTerminationDate":      "loanMaturityDate",
-    # Residual
-    "baseResidualValue":             "baseResidualAmount",
-    "contractResidualValue":         "contractResidualAmount",
-    # Lessee
-    "lesseeCreditScore":             "obligorCreditScore",
-    "lesseeGeographicLocation":      "obligorGeographicLocation",
-    # Termination
-    "liquidationProceedsAmount":     "avgLiquidationAmount",
-    # Note: Do NOT rename terminationIndicator -> zeroBalanceCode as zeroBalanceCode already exists
-    # Dates
-    "reportingPeriodBeginDate":      "reportingPeriodBeginningDate",
-    "reportingPeriodEndDate":        "reportingPeriodEndingDate",
-}
 
-NUMERIC_COLS = [
-    "originalLoanAmount",
-    "originalLoanTerm",
-    "vehicleModelYear",
-    "vehicleValueAmount",
-    "baseResidualAmount",
-    "contractResidualAmount",
-    "obligorCreditScore",
-    "paymentToIncomePercentage",
-    "remainingTermToMaturityNumber",
-    "reportingPeriodBeginningLoanBalanceAmount",
-    "scheduledPrincipalAmount",
-    "scheduledInterestAmount",
-    "totalActualAmountPaid",
-    "avgLiquidationAmount",
-    "zeroBalanceCode",
-    "currentDelinquencyStatus",
-]
-
-DATE_COLS = [
-    "reportingPeriodBeginningDate",
-    "reportingPeriodEndingDate",
-    "originationDate",
-    "loanMaturityDate",
-    "zeroBalanceEffectiveDate",
-]
-
-
-def clean(df: pd.DataFrame) -> pd.DataFrame:
+def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     """
-    Full cleaning pipeline for UVPM training data.
+    Prepare a returned-accounts DataFrame (from load_training_data) for UVPM training.
 
     Parameters
     ----------
     df : pd.DataFrame
-        Raw DataFrame from data/loader.py
+        Output of loader.load_training_data() — typed, canonical field names,
+        one row per returned account.
 
     Returns
     -------
-    pd.DataFrame
-        Cleaned DataFrame ready for feature engineering.
+    (df_clean, sponsor_map) : tuple
+        df_clean  — filtered, feature-engineered DataFrame ready for training
+        sponsor_map — str → int encoding built from training data
     """
     df = df.copy()
-    log.info(f"Cleaning {len(df):,} rows, {len(df.columns)} columns")
-    
-    # Check for duplicate or problematic column names
-    if df.columns.duplicated().any():
-        log.warning(f"Duplicate columns detected: {df.columns[df.columns.duplicated()].tolist()}")
-        df.columns = df.columns.map(lambda x: x if not isinstance(x, tuple) else x[0])
+    log.info(f"Preparing {len(df):,} rows for training")
 
-    # ── 1. Rename field variants ───────────────────────────────────────────────
-    df = df.rename(columns={k: v for k, v in RENAME_MAP.items() if k in df.columns})
-    
-    # Drop columns that are not needed (variants we chose not to use)
-    if "terminationIndicator" in df.columns:
-        df = df.drop(columns=["terminationIndicator"])
+    # ── 1. Drop missing vehicle make / model ──────────────────────────────────
+    # Vehicles without manufacturer or model name can't be reliably priced.
+    name_cols = [c for c in ["vehicleManufacturerName", "vehicleModelName"] if c in df.columns]
+    if name_cols:
+        before = len(df)
+        df = df.dropna(subset=name_cols)
+        dropped = before - len(df)
+        if dropped:
+            log.info(f"Dropped {dropped:,} rows with missing vehicle make/model")
 
-    # ── 2. Replace empty strings with NaN ────────────────────────────────────
-    df = df.replace("", np.nan)
+    # ── 2. Retention rate filter ──────────────────────────────────────────────
+    # retention = auction price / MSRP; extreme values signal data errors.
+    if "avgLiquidationAmount" in df.columns and "vehicleValueAmount" in df.columns:
+        retention = df["avgLiquidationAmount"] / df["vehicleValueAmount"].clip(lower=1)
+        before = len(df)
+        mask = retention.between(MIN_RETENTION_RATE, MAX_RETENTION_RATE, inclusive="both")
+        df = df[mask]
+        dropped = before - len(df)
+        if dropped:
+            log.info(
+                f"Dropped {dropped:,} rows with retention rate outside "
+                f"[{MIN_RETENTION_RATE:.0%}, {MAX_RETENTION_RATE:.0%}]"
+            )
 
-    # ── 3. Cast numeric columns ───────────────────────────────────────────────
-    for col in NUMERIC_COLS:
-        if col in df.columns:
-            try:
-                # Ensure we're actually working with a Series, not something else
-                series_val = df[col]
-                if not isinstance(series_val, pd.Series):
-                    log.error(f"Column {col} is not a Series: {type(series_val)}")
-                    df[col] = np.nan
-                    continue
-                # Check if ndim is correct
-                if series_val.ndim != 1:
-                    log.error(f"Column {col} has ndim={series_val.ndim}, expected 1")
-                    df[col] = np.nan
-                    continue
-                df[col] = pd.to_numeric(series_val, errors="coerce")
-            except Exception as e:
-                log.warning(f"Failed to convert {col} to numeric: {type(e).__name__}: {e}")
-                df[col] = np.nan
+    # ── 3. Derive engineered features ─────────────────────────────────────────
+    df = derive_features(df)
 
-    # ── 4. Cast date columns ──────────────────────────────────────────────────
-    for col in DATE_COLS:
-        if col in df.columns:
-            df[col] = pd.to_datetime(df[col], errors="coerce", format="mixed")
-
-    # ── 5. Derive vehicle age ─────────────────────────────────────────────────
-    if "reportingPeriodBeginningDate" in df.columns and "vehicleModelYear" in df.columns:
-        df["vehicleAge"] = (
-            df["reportingPeriodBeginningDate"].dt.year - df["vehicleModelYear"]
-            + df["reportingPeriodBeginningDate"].dt.month / 12
-        ).clip(lower=0)
-    else:
-        df["vehicleAge"] = np.nan
-
-    # ── 6. Derive month on books ──────────────────────────────────────────────
-    if "originationDate" in df.columns and "reportingPeriodBeginningDate" in df.columns:
-        df["monthOnBooks"] = (
-            (df["reportingPeriodBeginningDate"].dt.to_period("M") -
-             df["originationDate"].dt.to_period("M"))
-            .apply(lambda x: x.n if pd.notna(x) else np.nan)
-            .clip(lower=0)
-        )
-        df["seasoningFrac"] = df["monthOnBooks"] / df["originalLoanTerm"].clip(lower=1)
-    else:
-        df["monthOnBooks"]  = np.nan
-        df["seasoningFrac"] = np.nan
-
-    # ── 7. Derived residual fields ────────────────────────────────────────────
-    df["baseResidualPct"] = (
-        df["baseResidualAmount"] / df["vehicleValueAmount"].clip(lower=1)
-    ).clip(0, 1)
-
-    # ── 8. Vehicle segment dummies ────────────────────────────────────────────
-    vtype = df["vehicleTypeCode"].astype(str) if "vehicleTypeCode" in df.columns else pd.Series("", index=df.index)
-    df["vehicleTypeSUV"]   = (vtype == "3").astype(int)
-    df["vehicleTypeTruck"] = (vtype == "2").astype(int)
-    df["vehicleTypeEV"]    = (vtype == "5").astype(int)
-    df["vehicleTypeVan"]   = (vtype == "4").astype(int)
-    df["vehicleTypeLabel"] = vtype.map(VEHICLE_TYPE_MAP).fillna("Other")
-
-    # ── 9. Sponsor label encoding ─────────────────────────────────────────────
+    # ── 4. Sponsor encoding ───────────────────────────────────────────────────
     if "originatorName" in df.columns:
         df["sponsor"] = df["originatorName"].str.strip().str.lower().fillna("unknown")
     elif "cik" in df.columns:
@@ -171,30 +78,12 @@ def clean(df: pd.DataFrame) -> pd.DataFrame:
     sponsor_map = {s: i for i, s in enumerate(sponsors)}
     df["sponsorEncoded"] = df["sponsor"].map(sponsor_map).fillna(-1).astype(int)
 
-    # ── 10. Deduplicate ───────────────────────────────────────────────────────
-    # Keep first occurrence of each unique (assetNumber, reportingPeriodBeginningDate) pair
-    if "assetNumber" in df.columns and "reportingPeriodBeginningDate" in df.columns:
-        before = len(df)
-        df = df.drop_duplicates(
-            subset=["assetNumber", "reportingPeriodBeginningDate"],
-            keep="first"
-        )
-        log.info(f"Dropped {before - len(df):,} duplicate rows")
-    else:
-        log.warning("Cannot deduplicate: assetNumber or reportingPeriodBeginningDate not found")
-
-
-
-    # ── 11. Drop rows missing target ──────────────────────────────────────────
-    # Note: liquidationProceedsAmount gets renamed to avgLiquidationAmount
-    target_col = "avgLiquidationAmount" if "avgLiquidationAmount" in df.columns else TARGET_COL
-    if target_col not in df.columns:
-        log.error(f"Target column {target_col} not found in dataframe!")
-        return df, sponsor_map
-    
+    # ── 5. Safety: drop rows where training target is missing or zero ─────────
     before = len(df)
-    df = df[df[target_col].notna() & (df[target_col] > 0)]
-    log.info(f"Dropped {before - len(df):,} rows with missing/zero target")
+    df = df[df["avgLiquidationAmount"].notna() & (df["avgLiquidationAmount"] > 0)]
+    dropped = before - len(df)
+    if dropped:
+        log.info(f"Dropped {dropped:,} rows with missing/zero target")
 
-    log.info(f"Clean complete — {len(df):,} rows, {len(df.columns)} columns")
+    log.info(f"Training set ready — {len(df):,} rows, {len(df.columns)} columns")
     return df, sponsor_map

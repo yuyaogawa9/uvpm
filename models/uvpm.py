@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from config import MODEL_ARTIFACTS_DIR
-from data.features import UVPM_FEATURES, build_uvpm_features
+from data.features import UVPM_FEATURES, build_uvpm_features, derive_features
 
 log = logging.getLogger(__name__)
 
@@ -70,14 +70,16 @@ class UVPM:
         Parameters
         ----------
         df : pd.DataFrame
-            Must contain the columns in UVPM_FEATURES (after cleaning).
+            Master dataset rows (canonical field names, typed).
+            Engineered features (vehicleAge, seasoningFrac, etc.) are derived
+            here so callers can pass master_dataset directly.
 
         Returns
         -------
         np.ndarray
             Predicted wholesale auction prices (same length as df).
         """
-        work = df.copy()
+        work = derive_features(df)
         work["sponsorEncoded"] = self._encode_sponsor(work)
         X    = build_uvpm_features(work)
         return np.array(self._model.predict(X)).clip(min=0)
