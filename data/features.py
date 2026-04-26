@@ -20,10 +20,8 @@ UVPM_FEATURES = [
     # Vehicle identity & value
     "vehicleValueAmount",               # MSRP — depreciation base
     "vehicleAge",                       # years since model year at reporting date
-    "vehicleTypeSUV",                   # segment dummies
+    "vehicleTypeSUV",                   # segment dummies (sedan/other = all zeros, baseline)
     "vehicleTypeTruck",
-    "vehicleTypeEV",
-    "vehicleTypeVan",
 
     # Vehicle identity (label-encoded)
     "vehicleModelEncoded",              # model-specific demand & depreciation curve
@@ -34,7 +32,6 @@ UVPM_FEATURES = [
     "seasoningFrac",                    # months elapsed / original term
     "monthOnBooks",
     "remainingTermToMaturityNumber",
-    "originalInterestRatePercentage",   # money factor — market timing & credit tier
 
     # Residual anchors (lessor's own price forecasts at origination)
     "baseResidualAmount",               # pre-incentive residual
@@ -42,9 +39,6 @@ UVPM_FEATURES = [
     "contractResidualAmount",           # lessee buyout price — direct price anchor
     "contractResidualPct",              # contractResidualAmount / MSRP
     "residualEnhancement",              # (contractResidual − baseResidual) / MSRP
-
-    # Lease economics
-    "subventedFlag",                    # 1 if manufacturer-subvented lease
 
     # Obligor / lessee
     "obligorCreditScore",               # credit quality at origination (median-filled)
@@ -77,19 +71,27 @@ def derive_features(df: pd.DataFrame) -> pd.DataFrame:
     """
     df = df.copy()
 
-    # vehicleAge: years from model year to reporting date
-    if "reportingPeriodBeginningDate" in df.columns and "vehicleModelYear" in df.columns:
+    # Resolve the reference date: panel data has reportingPeriodBeginningDate per row;
+    # master_dataset uses latestReportingDate (last period observed for the account).
+    ref_date = None
+    for _col in ("reportingPeriodBeginningDate", "latestReportingDate"):
+        if _col in df.columns:
+            ref_date = df[_col]
+            break
+
+    # vehicleAge: years from model year to reference date
+    if ref_date is not None and "vehicleModelYear" in df.columns:
         df["vehicleAge"] = (
-            df["reportingPeriodBeginningDate"].dt.year - df["vehicleModelYear"]
-            + df["reportingPeriodBeginningDate"].dt.month / 12
+            ref_date.dt.year - df["vehicleModelYear"]
+            + ref_date.dt.month / 12
         ).clip(lower=0)
     else:
         df["vehicleAge"] = np.nan
 
     # monthOnBooks and seasoningFrac
-    if "originationDate" in df.columns and "reportingPeriodBeginningDate" in df.columns:
+    if ref_date is not None and "originationDate" in df.columns:
         df["monthOnBooks"] = (
-            (df["reportingPeriodBeginningDate"].dt.to_period("M")
+            (ref_date.dt.to_period("M")
              - df["originationDate"].dt.to_period("M"))
             .apply(lambda x: x.n if pd.notna(x) else np.nan)
             .clip(lower=0)
@@ -175,23 +177,19 @@ def get_feature_descriptions() -> dict:
     return {
         "vehicleValueAmount":             "MSRP at origination ($)",
         "vehicleAge":                     "Vehicle age at reporting date (years)",
-        "vehicleTypeSUV":                 "1 if vehicle is SUV",
+        "vehicleTypeSUV":                 "1 if vehicle is SUV (sedan/other = baseline with all zeros)",
         "vehicleTypeTruck":               "1 if vehicle is Truck",
-        "vehicleTypeEV":                  "1 if vehicle is EV",
-        "vehicleTypeVan":                 "1 if vehicle is Van",
         "vehicleModelEncoded":            "Label-encoded vehicle model name",
         "vehicleManufacturerEncoded":     "Label-encoded vehicle manufacturer",
         "originalLoanTerm":               "Original lease term (months)",
         "seasoningFrac":                  "Months elapsed / original term (0-1)",
         "monthOnBooks":                   "Months since origination",
         "remainingTermToMaturityNumber":  "Months remaining until scheduled end",
-        "originalInterestRatePercentage": "Money factor / interest rate at origination (%)",
         "baseResidualAmount":             "Pre-incentive residual value ($)",
         "baseResidualPct":                "Base residual / MSRP (0-1)",
         "contractResidualAmount":         "Lessee buyout price at maturity ($)",
         "contractResidualPct":            "Contract residual / MSRP (0-1)",
         "residualEnhancement":            "(Contract residual − base residual) / MSRP",
-        "subventedFlag":                  "1 if manufacturer-subvented lease",
         "obligorCreditScore":             "Lessee credit score at origination",
         "obligorGeoEncoded":              "Label-encoded lessee state/region",
         "sponsorEncoded":                 "Integer label for originator/sponsor",
