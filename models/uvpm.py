@@ -27,6 +27,7 @@ import numpy as np
 import pandas as pd
 
 from config import MODEL_ARTIFACTS_DIR
+from data.cleaner import normalize_mercedes_model
 from data.features import UVPM_FEATURES, build_uvpm_features, derive_features
 
 log = logging.getLogger(__name__)
@@ -70,10 +71,18 @@ class UVPM:
             else df.get("sponsor", pd.Series("unknown", index=df.index))
         )
         df = df.copy()
-        df["sponsorEncoded"]          = self._encode(sponsor_col,                              "sponsor")
-        df["vehicleModelEncoded"]     = self._encode(df.get("vehicleModelName",     pd.Series("", index=df.index)), "vehicle_model")
-        df["vehicleManufacturerEncoded"] = self._encode(df.get("vehicleManufacturerName", pd.Series("", index=df.index)), "vehicle_manufacturer")
-        df["obligorGeoEncoded"]       = self._encode(df.get("obligorGeographicLocation", pd.Series("", index=df.index)), "obligor_geo")
+        mfr_col   = df.get("vehicleManufacturerName", pd.Series("", index=df.index))
+        model_col = normalize_mercedes_model(
+            df.get("vehicleModelName", pd.Series("", index=df.index)),
+            mfr_col,
+        )
+        df["sponsorEncoded"]             = self._encode(sponsor_col,  "sponsor")
+        df["vehicleModelEncoded"]        = self._encode(model_col,    "vehicle_model")
+        df["vehicleManufacturerEncoded"] = self._encode(mfr_col,      "vehicle_manufacturer")
+        df["obligorGeoEncoded"]          = self._encode(
+            df.get("obligorGeographicLocation", pd.Series("", index=df.index)),
+            "obligor_geo",
+        )
         return df
 
     # ── Core prediction ───────────────────────────────────────────────────────

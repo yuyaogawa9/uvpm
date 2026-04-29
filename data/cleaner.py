@@ -11,6 +11,8 @@ Field renaming and type casting are done upstream by auto_abs_lease.
 """
 
 import logging
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -18,6 +20,31 @@ from config import MIN_RETENTION_RATE, MAX_RETENTION_RATE
 from data.features import derive_features
 
 log = logging.getLogger(__name__)
+
+# Mercedes-Benz drivetrain/body suffixes appended after the engine displacement number.
+# w = rear-wheel-drive, w4 = 4Matic AWD, c = Coupe, c4 = Coupe 4Matic.
+# Lookbehind ensures we only strip these when they follow a digit (e.g. c300w4 → c300,
+# but slc300 is left untouched because "c" there is part of the model letter code).
+_MB_TRIM_RE = re.compile(r"(?<=\d)(w4|c4|w|c)$")
+
+
+def normalize_mercedes_model(
+    model_series: pd.Series,
+    mfr_series: pd.Series,
+) -> pd.Series:
+    """
+    Strip drivetrain/body suffixes from Mercedes-Benz model names so that
+    trim variants map to the same base model used during training.
+
+    Only rows where vehicleManufacturerName contains 'mercedes' are modified.
+    """
+    normalized = model_series.astype(str).str.strip().str.lower()
+    is_mb = mfr_series.astype(str).str.strip().str.lower().str.contains(
+        "mercedes", na=False
+    )
+    normalized = normalized.copy()
+    normalized[is_mb] = normalized[is_mb].str.replace(_MB_TRIM_RE, "", regex=True)
+    return normalized
 
 
 def _build_label_map(series: pd.Series) -> dict:
@@ -94,9 +121,11 @@ def clean(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     sponsor_map = _build_label_map(df["sponsor"])
     df["sponsorEncoded"] = df["sponsor"].map(sponsor_map).fillna(-1).astype(int)
 
-    # Vehicle model
+    # Vehicle model — normalise Mercedes drivetrain/body suffixes before encoding
     vehicle_model_map: dict = {}
     if "vehicleModelName" in df.columns:
+        mfr_col = df.get("vehicleManufacturerName", pd.Series("", index=df.index))
+        df["vehicleModelName"] = normalize_mercedes_model(df["vehicleModelName"], mfr_col)
         vehicle_model_map = _build_label_map(df["vehicleModelName"])
         df["vehicleModelEncoded"] = _apply_label_map(df["vehicleModelName"], vehicle_model_map)
     else:
