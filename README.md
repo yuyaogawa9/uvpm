@@ -44,16 +44,18 @@ the default `~/lease-abs-data/processed/master_dataset.parquet`.
 ```
 uvpm/
 ├── config.py                        # paths, constants, training filter thresholds
+├── ISSUE.md                         # known model limitations and open action items
 ├── data/
 │   ├── loader.py                    # reads master_dataset.parquet; no raw scan
-│   ├── cleaner.py                   # training filters + label encoding maps
+│   ├── cleaner.py                   # training filters, label encoding, Mercedes normalisation
 │   └── features.py                  # derive_features() + UVPM feature set
 ├── models/
 │   ├── base.py                      # abstract interface + EvalMetrics
 │   ├── candidates.py                # all model candidates (Linear, Ridge, RF, XGB, LGBM)
 │   └── uvpm.py                      # production UVPM wrapper with score_panel()
 ├── notebooks/
-│   └── champion_selection.ipynb     # trains all candidates, picks champion, saves artifact
+│   ├── champion_selection.ipynb     # trains all candidates, picks champion, saves artifact
+│   └── active_portfolio_validation.ipynb  # OOD analysis and scoring of active leases
 ├── training/
 │   └── train.py                     # standalone training script
 ├── outputs/
@@ -173,14 +175,23 @@ Categorical fields (`vehicleModelName`, `vehicleManufacturerName`,
 time using sorted string → integer maps. Unseen values at inference time map
 to -1.
 
+**Mercedes-Benz model name normalisation** — before encoding, `cleaner.py`
+strips drivetrain and body-style suffixes from Mercedes-Benz model names
+(`w` = rear-wheel, `w4` = 4Matic AWD, `c` = Coupe, `c4` = Coupe 4Matic) so
+that trim variants map to the same base model: `c300w4` → `c300`,
+`glc300w4` → `glc300`. The same normalisation is applied at inference time
+inside `UVPM._apply_encodings()`, preventing these variants from falling back
+to the unknown-label encoding of -1. Only rows whose `vehicleManufacturerName`
+contains `"mercedes"` are affected.
+
 | Feature | Source field(s) | Description |
 |---|---|---|
 | `vehicleValueAmount` | direct | MSRP at origination ($) |
 | `vehicleAge` | derived | Years since model year at reporting/scoring date |
 | `vehicleTypeSUV` | `vehicleTypeCode` | 1 if SUV; sedan/other = all zeros (baseline) |
 | `vehicleTypeTruck` | `vehicleTypeCode` | 1 if Truck |
-| `vehicleModelEncoded` | `vehicleModelName` | Label-encoded vehicle model (267 distinct values in training data) |
-| `vehicleManufacturerEncoded` | `vehicleManufacturerName` | Label-encoded manufacturer (13 distinct values) |
+| `vehicleModelEncoded` | `vehicleModelName` | Label-encoded vehicle model; Mercedes trim suffixes stripped before encoding |
+| `vehicleManufacturerEncoded` | `vehicleManufacturerName` | Label-encoded manufacturer |
 | `originalLoanTerm` | direct | Original lease term (months) — proxy for trim/price tier |
 | `seasoningFrac` | derived | Months elapsed / original term (0–1) |
 | `monthOnBooks` | derived | Months since origination |
