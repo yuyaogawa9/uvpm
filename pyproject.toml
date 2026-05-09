@@ -22,6 +22,7 @@ dependencies = [
     "jupyter>=1.0",
     "ipykernel>=6.0",
     "shap>=0.44",
+    "pygam>=0.9",
 ]
 
 [project.optional-dependencies]

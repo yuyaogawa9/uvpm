@@ -37,12 +37,13 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 MODEL_REGISTRY = {
-    "linear":     "models.candidates.LinearRegressionModel",
-    "ridge":      "models.candidates.RidgeModel",
-    "elasticnet": "models.candidates.ElasticNetModel",
-    "rf":         "models.candidates.RandomForestModel",
-    "xgboost":    "models.candidates.XGBoostModel",
-    "lightgbm":   "models.candidates.LightGBMModel",
+    "linear":        "models.candidates.LinearRegressionModel",
+    "ridge":         "models.candidates.RidgeModel",
+    "elasticnet":    "models.candidates.ElasticNetModel",
+    "rf":            "models.candidates.RandomForestModel",
+    "xgboost":       "models.candidates.XGBoostModel",
+    "lightgbm":      "models.candidates.LightGBMModel",
+    "gam_xgb_stack": "models.gam_xgb_stack.GAMXGBStack",
 }
 
 
@@ -96,7 +97,11 @@ def run(model_name: str = "rf", master_dataset_path: str = MASTER_DATASET_PATH):
     log.info("Retraining champion on full dataset for production artifact...")
     prod_model = ModelCls()
 
-    inner  = model._model
+    # For stacking models that wrap sub-models (e.g. GAMXGBStack), fall back
+    # to the inner XGBoost model when _model is not a direct attribute.
+    inner = getattr(model, "_model", None)
+    if inner is None and hasattr(model, "_xgb"):
+        inner = getattr(model._xgb, "_model", None)
     best_n = getattr(inner, "best_iteration", None) or getattr(inner, "best_iteration_", None)
     if best_n is not None and hasattr(prod_model, "_params"):
         prod_model._params["n_estimators"]        = int(best_n) + 1
@@ -132,7 +137,7 @@ def run(model_name: str = "rf", master_dataset_path: str = MASTER_DATASET_PATH):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train UVPM from master_dataset.parquet")
-    parser.add_argument("--model", default="xgboost", choices=list(MODEL_REGISTRY.keys()))
+    parser.add_argument("--model", default="xgboost", choices=sorted(MODEL_REGISTRY.keys()))
     parser.add_argument("--master-dataset-path", default=MASTER_DATASET_PATH)
     args = parser.parse_args()
     run(args.model, args.master_dataset_path)

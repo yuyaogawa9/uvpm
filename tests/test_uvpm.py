@@ -218,3 +218,128 @@ def test_uvpm_save_load_roundtrip(synthetic_df, X_y, tmp_path):
         uvpm.predict_spot(synthetic_df),
         loaded.predict_spot(synthetic_df),
     )
+
+
+# ── GAMLayer tests ────────────────────────────────────────────────────────────
+
+def test_gam_layer_fit_predict(X_y):
+    from models.gam_layer import GAMLayer
+    X, y  = X_y
+    split = int(len(X) * 0.7)
+    gam   = GAMLayer(lam=10.0, max_samples=None)
+    gam.fit(X.iloc[:split], y.iloc[:split], X.iloc[split:], y.iloc[split:])
+    preds = gam.predict(X.iloc[split:])
+    assert preds.shape == (len(X) - split,)
+    assert (preds >= 0).all()
+
+
+def test_gam_layer_predict_with_meta(X_y):
+    from models.gam_layer import GAMLayer
+    X, y  = X_y
+    split = int(len(X) * 0.7)
+    gam   = GAMLayer(lam=10.0, max_samples=None)
+    gam.fit(X.iloc[:split], y.iloc[:split], X.iloc[split:], y.iloc[split:])
+    meta  = gam.predict_with_meta(X.iloc[split:])
+    expected_cols = [
+        "gam_predicted_price", "gam_confidence_lower", "gam_confidence_upper",
+        "gam_confidence_width", "gam_age_effect", "gam_seasoning_effect",
+    ]
+    for col in expected_cols:
+        assert col in meta.columns, f"Missing column: {col}"
+    assert len(meta) == len(X) - split
+    # CI width should be positive
+    assert (meta["gam_confidence_width"] > 0).all()
+
+
+def test_gam_layer_save_load(tmp_path, X_y):
+    from models.gam_layer import GAMLayer
+    X, y  = X_y
+    split = int(len(X) * 0.8)
+    gam   = GAMLayer(lam=10.0, max_samples=None)
+    gam.fit(X.iloc[:split], y.iloc[:split], X.iloc[split:], y.iloc[split:])
+    path  = str(tmp_path / "gam.pkl")
+    gam.save(path)
+    loaded = GAMLayer.load(path)
+    np.testing.assert_allclose(
+        gam.predict(X.iloc[split:]),
+        loaded.predict(X.iloc[split:]),
+    )
+
+
+# ── GAMXGBStack tests ─────────────────────────────────────────────────────────
+
+def test_gam_xgb_stack_fit_predict(X_y):
+    from models.gam_xgb_stack import GAMXGBStack
+    X, y  = X_y
+    split = int(len(X) * 0.7)
+    stack = GAMXGBStack(gam_lam=10.0, gam_max_samples=None, n_oof_folds=2)
+    stack.fit(X.iloc[:split], y.iloc[:split], X.iloc[split:], y.iloc[split:])
+    preds = stack.predict(X.iloc[split:])
+    assert preds.shape == (len(X) - split,)
+    assert (preds >= 0).all()
+
+
+def test_gam_xgb_stack_save_load(tmp_path, X_y):
+    from models.gam_xgb_stack import GAMXGBStack
+    X, y  = X_y
+    split = int(len(X) * 0.8)
+    stack = GAMXGBStack(gam_lam=10.0, gam_max_samples=None, n_oof_folds=2)
+    stack.fit(X.iloc[:split], y.iloc[:split], X.iloc[split:], y.iloc[split:])
+    path  = str(tmp_path / "stack.pkl")
+    stack.save(path)
+    loaded = GAMXGBStack.load(path)
+    np.testing.assert_allclose(
+        stack.predict(X.iloc[split:]),
+        loaded.predict(X.iloc[split:]),
+    )
+
+
+# ── Backtest framework tests ──────────────────────────────────────────────────
+
+def test_backtest_random_cv(synthetic_df, X_y):
+    from training.backtest import run_random_cv
+    from models.candidates import LinearRegressionModel
+    X, y = X_y
+    rows = run_random_cv(
+        synthetic_df, X, y,
+        model_factory=LinearRegressionModel,
+        model_name="Linear",
+        n_folds=2,
+    )
+    assert len(rows) == 2
+    for row in rows:
+        assert row["mae"] > 0
+        assert row["model"] == "Linear"
+        assert row["cv_type"] == "random_cv"
+
+
+def test_backtest_walkforward_no_date(synthetic_df, X_y):
+    """Walk-forward falls back gracefully when no date column is present."""
+    from training.backtest import run_walkforward_cv
+    from models.candidates import LinearRegressionModel
+    X, y = X_y
+    df_no_date = synthetic_df.drop(
+        columns=["reportingPeriodBeginningDate"], errors="ignore"
+    )
+    rows = run_walkforward_cv(
+        df_no_date, X, y,
+        model_factory=LinearRegressionModel,
+        model_name="Linear",
+        n_folds=2,
+    )
+    assert len(rows) >= 1
+
+
+def test_run_backtest_returns_dataframe(synthetic_df, X_y):
+    from training.backtest import run_backtest
+    from models.candidates import LinearRegressionModel
+    X, y = X_y
+    result = run_backtest(
+        synthetic_df, X, y,
+        model_factories={"Linear": LinearRegressionModel},
+        n_wf_folds=2,
+        n_cv_folds=2,
+    )
+    assert isinstance(result, pd.DataFrame)
+    assert "mae" in result.columns
+    assert set(result["model"].unique()) == {"Linear"}
