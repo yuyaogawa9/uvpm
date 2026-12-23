@@ -1,10 +1,8 @@
 """
-training/retention.py
-~~~~~~~~~~~~~~~~~~~~~
-Backtest, train and score the retention forecast model.
+Backtest, train and score the model.
 
-    python -m training.retention train    # backtest, fit on all sales, save the artifact
-    python -m training.retention score --out curves.parquet    # ages 12-65, active leases
+    python -m uvpm.training train    # backtest, fit on all sales, save the artifact
+    python -m uvpm.training score --out curves.parquet    # ages 12-65, active leases
 
 The backtest repeats what production does: stand at a past month, train only on earlier
 sales, and forecast the sales of the next 48 months.
@@ -17,11 +15,11 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
+import xgboost as xgb
 
-from config import MASTER_DATASET_PATH, RANDOM_STATE
-from data.retention import auction_sales, load_vehicles
-from models.candidates import XGBoostModel
-from models.retention import NUMERIC, RetentionModel, from_logit, to_logit
+from uvpm.config import MASTER_DATASET_PATH, RANDOM_STATE
+from uvpm.data import auction_sales, load_vehicles
+from uvpm.model import NUMERIC, RetentionModel, from_logit, to_logit
 
 log = logging.getLogger(__name__)
 
@@ -42,15 +40,16 @@ def _sample(df: pd.DataFrame, n: int) -> pd.DataFrame:
 
 
 def _xgboost_benchmark(train: pd.DataFrame, test: pd.DataFrame) -> np.ndarray:
-    """The existing champion's approach: XGBoost on dollars, no market input."""
+    """The approach this model replaced: XGBoost on dollars, no market input."""
     codes = {name: i for i, name in enumerate(sorted(train["make_model"].unique()))}
     def features(df):
         X = df[["age", "originalLoanTerm", "vehicleValueAmount"] + NUMERIC].copy()
         return X.assign(make_model=df["make_model"].map(codes).fillna(-1))
-    price = train["totalLiquidationProceeds"]
-    model = XGBoostModel(early_stopping_rounds=None)
-    model.fit(features(train), price, features(train), price)
-    return model.predict(features(test)) / test["vehicleValueAmount"].to_numpy()
+    model = xgb.XGBRegressor(
+        n_estimators=600, learning_rate=0.05, max_depth=5, subsample=0.8, colsample_bytree=0.75,
+        min_child_weight=10, reg_lambda=2, random_state=RANDOM_STATE,
+    ).fit(features(train), train["totalLiquidationProceeds"])
+    return model.predict(features(test)).clip(min=0) / test["vehicleValueAmount"].to_numpy()
 
 
 def _forecast_from(origin: int, train: pd.DataFrame, test: pd.DataFrame) -> pd.DataFrame:

@@ -1,6 +1,4 @@
 """
-models/retention.py
-~~~~~~~~~~~~~~~~~~~
 Forecasts retention (auction price / MSRP) for a vehicle aged 12 to 65 months.
 
     logit(retention / 1.5) = vehicle curve + market index + boosted correction
@@ -14,7 +12,7 @@ Forecasts retention (auction price / MSRP) for a vehicle aged 12 to 65 months.
 Usage
 -----
     model = RetentionModel.load()
-    curve = model.forecast_curve(vehicles)        # ages 12-65, from data.retention.load_vehicles()
+    curve = model.forecast_curve(vehicles)        # ages 12-65, from uvpm.data.load_vehicles()
 """
 
 import os
@@ -27,7 +25,7 @@ import scipy.sparse as sp
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from config import MARKET_REVERSION, MAX_AGE, MIN_AGE, MODEL_ARTIFACTS_DIR, RANDOM_STATE
+from uvpm.config import MARKET_REVERSION, MAX_AGE, MIN_AGE, MODEL_PATH, RANDOM_STATE
 
 UPPER = 1.5                      # retention can exceed 1 (0.1% of sales, mostly 2021-22)
 AGE_BENDS = [24, 36]             # no bend later: old sales are nearly all Nissan, which flattens other makers
@@ -47,12 +45,10 @@ def from_logit(z):
 
 
 class RetentionModel:
-    ARTIFACT_NAME = "retention.pkl"
-
     # ── Fit ───────────────────────────────────────────────────────────────────
 
     def fit(self, sales: pd.DataFrame) -> "RetentionModel":
-        """sales: output of data.retention.auction_sales()."""
+        """sales: output of uvpm.data.auction_sales()."""
         self.last_month = int(sales["sale_month"].max())
         self.medians = sales[NUMERIC].median()
         self.known_models = pd.CategoricalDtype(sorted(sales["make_model"].unique()))
@@ -81,7 +77,7 @@ class RetentionModel:
             random_state=RANDOM_STATE, verbose=-1,
         ).fit(self._tree_features(sales), residual)
         self.noise = float(np.std(residual - self._trees.predict(self._tree_features(sales))))
-        self.bands = None        # set by training.retention.calibrate_bands
+        self.bands = None        # set by uvpm.training.calibrate_bands
         return self
 
     def _design(self, df: pd.DataFrame) -> sp.csr_matrix:
@@ -188,12 +184,11 @@ class RetentionModel:
 
     # ── Persistence ───────────────────────────────────────────────────────────
 
-    def save(self, path: str | None = None) -> str:
-        path = path or os.path.join(MODEL_ARTIFACTS_DIR, self.ARTIFACT_NAME)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+    def save(self, path: str = MODEL_PATH) -> str:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         joblib.dump(self, path)
         return path
 
     @classmethod
-    def load(cls, path: str | None = None) -> "RetentionModel":
-        return joblib.load(path or os.path.join(MODEL_ARTIFACTS_DIR, cls.ARTIFACT_NAME))
+    def load(cls, path: str = MODEL_PATH) -> "RetentionModel":
+        return joblib.load(path)

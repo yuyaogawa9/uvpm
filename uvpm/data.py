@@ -1,7 +1,5 @@
 """
-data/retention.py
-~~~~~~~~~~~~~~~~~
-Prepares master_dataset.parquet for the retention forecast model.
+Prepares master_dataset.parquet for the model.
 
   load_vehicles()  one row per vehicle, with model features
   auction_sales()  the subset with a genuine, fully posted auction price
@@ -11,7 +9,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from config import MASTER_DATASET_PATH, MAX_AGE, MIN_AGE
+from uvpm.config import MASTER_DATASET_PATH, MAX_AGE, MIN_AGE
 
 # Makers with observed auction sales, grouped by who sets the incentives
 MAKER_GROUPS = {

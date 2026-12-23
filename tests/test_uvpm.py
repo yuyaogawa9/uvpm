@@ -1,345 +1,162 @@
-"""
-tests/test_uvpm.py
-~~~~~~~~~~~~~~~~~~
-Unit tests for UVPM pipeline — no network or file I/O required.
-Uses synthetic DataFrames that mimic cleaned ABS data.
-"""
+"""Tests for the model. Synthetic data, no network."""
 
 import numpy as np
 import pandas as pd
 import pytest
-import os
-import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-
-from data.features import build_uvpm_features, derive_features, UVPM_FEATURES, get_feature_descriptions
-from models.base   import EvalMetrics
-from models.candidates import (
-    LinearRegressionModel, RidgeModel, XGBoostModel, ALL_CANDIDATES
-)
+from uvpm.data import auction_sales, load_vehicles
+from uvpm.model import RetentionModel, from_logit, to_logit
+from uvpm.training import backtest, calibrate_bands, check_release
 
 
-# ── Fixtures ──────────────────────────────────────────────────────────────────
-
-@pytest.fixture
-def synthetic_df():
-    """
-    Minimal master_dataset-style DataFrame mimicking returned accounts.
-    Includes the raw source fields so derive_features() can compute
-    vehicleAge, seasoningFrac, etc. during scoring.
-    """
-    n = 200
-    rng = np.random.default_rng(42)
-    base_date = pd.Timestamp("2022-06-01")
+@pytest.fixture(scope="module")
+def raw():
+    """Vehicles that lose 1.2 points of MSRP a month, in a market that rises after 2021."""
+    n = 12_000
+    rng = np.random.default_rng(0)
+    make = rng.choice(["NISSAN", "FORD", "VOLKSWAGEN"], n)
+    start = pd.Timestamp("2016-01-01") + pd.to_timedelta(rng.integers(0, 2600, n), "D")
+    start = pd.Series(start).dt.to_period("M")
+    age = rng.integers(14, 50, n)
+    end = start + age
+    msrp = rng.uniform(25_000, 60_000, n)
+    retention = (0.95 - 0.012 * age + 0.05 * (end.dt.year >= 2021)
+                 + 0.04 * (make == "FORD") + rng.normal(0, 0.03, n))
     return pd.DataFrame({
-        "cik":                                ["0001234567"] * n,
-        "assetNumber":                        [f"A{i:04d}" for i in range(n)],
-        "vehicleManufacturerName":            rng.choice(["BMW", "Hyundai", "GM"], n),
-        "vehicleModelName":                   rng.choice(["X5", "Tucson", "Equinox"], n),
-        "vehicleValueAmount":                 rng.uniform(25_000, 80_000, n),
-        "vehicleModelYear":                   rng.integers(2018, 2024, n).astype(float),
-        "vehicleTypeCode":                    rng.choice(["1", "2", "3", "4", "5"], n),
-        "originalLoanTerm":                   rng.choice([24, 36, 39, 48], n).astype(float),
-        "baseResidualAmount":                 rng.uniform(10_000, 40_000, n),
-        "remainingTermToMaturityNumber":      rng.uniform(0, 6, n),
-        "reportingPeriodBeginningDate":       [base_date + pd.DateOffset(months=i % 36) for i in range(n)],
-        "originationDate":                    [base_date - pd.DateOffset(months=24 + i % 12) for i in range(n)],
-        "totalLiquidationProceeds":               rng.uniform(12_000, 55_000, n),
-        "zeroBalanceCode":                    np.full(n, 3.0),
-        "status":                             ["returned"] * n,
-        "originatorName":                     rng.choice(["BMW Financial Services", "Hyundai Motor Finance", "GM Financial"], n),
+        "cik": "1", "assetNumber": [f"A{i}" for i in range(n)], "status": "returned",
+        "vehicleManufacturerName": make, "vehicleModelName": rng.choice(["ONE", "TWO"], n),
+        "vehicleModelYear": start.dt.year.astype(float), "vehicleValueAmount": msrp,
+        "originalLoanTerm": 36.0, "originationDate": start.dt.to_timestamp(),
+        "terminationDate": end.dt.to_timestamp(),
+        "baseResidualAmount": 0.5 * msrp, "contractResidualAmount": 0.6 * msrp,
+        "originalLoanAmount": 0.9 * msrp, "totalLiquidationProceeds": retention * msrp,
     })
 
 
-@pytest.fixture
-def X_y(synthetic_df):
-    df = derive_features(synthetic_df)
-    df["sponsorEncoded"] = df["originatorName"].str.strip().str.lower().map(
-        {"bmw financial services": 0, "hyundai motor finance": 1, "gm financial": 2}
-    ).fillna(-1).astype(int)
-    X = build_uvpm_features(df)
-    y = synthetic_df["totalLiquidationProceeds"]
-    return X, y
+def load(raw, tmp_path_factory):
+    path = str(tmp_path_factory.mktemp("data") / "master.parquet")
+    raw.to_parquet(path)
+    return load_vehicles(path)
 
 
-# ── Feature engineering tests ─────────────────────────────────────────────────
-
-def test_build_uvpm_features_returns_correct_cols(synthetic_df):
-    X = build_uvpm_features(synthetic_df)
-    assert list(X.columns) == UVPM_FEATURES
+@pytest.fixture(scope="module")
+def vehicles(raw, tmp_path_factory):
+    return load(raw, tmp_path_factory)
 
 
-def test_build_uvpm_features_no_nans(synthetic_df):
-    X = build_uvpm_features(synthetic_df)
-    assert X.isna().sum().sum() == 0
+@pytest.fixture(scope="module")
+def model(vehicles):
+    return RetentionModel().fit(auction_sales(vehicles))
 
 
-def test_derive_features_computes_vehicle_age(synthetic_df):
-    df = derive_features(synthetic_df)
-    assert "vehicleAge" in df.columns
-    assert df["vehicleAge"].notna().all()
-    assert (df["vehicleAge"] >= 0).all()
+def test_vehicle_filed_under_two_trusts_counts_once(raw, tmp_path_factory):
+    """The trust that stopped reporting early must not hide the sale."""
+    early = raw.assign(cik="2", status="pool_artifact", totalLiquidationProceeds=np.nan,
+                       terminationDate=pd.NaT)
+    vehicles = load(pd.concat([early, raw]), tmp_path_factory)
+    assert len(vehicles) == len(raw)
+    assert (vehicles["status"] == "returned").all()
 
 
-def test_derive_features_computes_seasoning(synthetic_df):
-    df = derive_features(synthetic_df)
-    assert "seasoningFrac" in df.columns
-    assert "monthOnBooks" in df.columns
-    assert df["seasoningFrac"].notna().all()
+def test_buyouts_and_latest_month_are_not_sales(vehicles):
+    df = vehicles.copy()
+    df.loc[df.index[:50], "totalLiquidationProceeds"] = df["contractResidualAmount"]
+    sales = auction_sales(df)
+    assert not sales["assetNumber"].isin(df["assetNumber"].iloc[:50]).any()
+    assert sales["terminationDate"].max() < df["terminationDate"].max()
 
 
-def test_build_uvpm_features_fills_missing_col(synthetic_df):
-    df = derive_features(synthetic_df)
-    df = df.drop(columns=["vehicleAge"])
-    df["sponsorEncoded"] = 0
-    X  = build_uvpm_features(df)
-    assert "vehicleAge" in X.columns
-    assert X["vehicleAge"].isna().sum() == 0
+def test_logit_round_trip():
+    np.testing.assert_allclose(from_logit(to_logit(np.array([0.2, 0.6, 1.1]))), [0.2, 0.6, 1.1])
 
 
-def test_feature_descriptions_covers_all_features():
-    desc = get_feature_descriptions()
-    for col in UVPM_FEATURES:
-        assert col in desc, f"Missing description for: {col}"
+def test_predictions_match_actual_sales(model, vehicles):
+    sales = auction_sales(vehicles)
+    error = model.predict(sales)["retention"] - sales["retention"]
+    assert abs(error.mean()) < 0.005
+    assert error.abs().mean() < 0.035    # the noise alone gives 0.024
 
 
-# ── EvalMetrics tests ─────────────────────────────────────────────────────────
-
-def test_eval_metrics_str():
-    m = EvalMetrics(mae=1000, rmse=1500, mape=0.05, r2=0.92)
-    s = str(m)
-    assert "MAE" in s and "RMSE" in s and "MAPE" in s and "R²" in s
-
-
-# ── Model interface tests ─────────────────────────────────────────────────────
-
-@pytest.mark.parametrize("ModelCls", [LinearRegressionModel, RidgeModel])
-def test_model_fit_predict(ModelCls, X_y):
-    X, y = X_y
-    n    = len(X)
-    split = int(n * 0.7)
-    model = ModelCls()
-    model.fit(X.iloc[:split], y.iloc[:split],
-              X.iloc[split:], y.iloc[split:])
-    preds = model.predict(X.iloc[split:])
-    assert len(preds) == n - split
-    assert (preds >= 0).all()
+def test_maker_groups_have_their_own_market(vehicles):
+    """A fall at one maker must not move the others' index."""
+    sales = auction_sales(vehicles)
+    late = sales["sale_month"] > sales["sale_month"].max() - 6
+    sales.loc[late & (sales["group"] == "NISSAN"), "retention"] -= 0.15
+    change = RetentionModel().fit(sales).market_level - RetentionModel().fit(
+        auction_sales(vehicles)).market_level
+    assert change["NISSAN"] < -0.15
+    assert abs(change["FORD"]) < 0.05
 
 
-def test_model_evaluate_returns_metrics(X_y):
-    X, y  = X_y
-    model = LinearRegressionModel()
-    split = int(len(X) * 0.8)
-    model.fit(X.iloc[:split], y.iloc[:split],
-              X.iloc[split:], y.iloc[split:])
-    metrics = model.evaluate(X.iloc[split:], y.iloc[split:])
-    assert metrics.mae  > 0
-    assert metrics.rmse > 0
-    assert metrics.mape > 0
-    assert isinstance(metrics.r2, float)
+def test_market_starts_at_latest_level_and_reverts(model):
+    months = np.arange(model.last_month, model.last_month + 121)
+    path = model.market_path(months)["FORD"]
+    gap = (path - model.market_average["FORD"]).abs()
+    assert gap.iloc[-1] < 0.01 < gap.iloc[1]
 
 
-def test_model_save_load(tmp_path, X_y):
-    X, y  = X_y
-    model = LinearRegressionModel()
-    split = int(len(X) * 0.8)
-    model.fit(X.iloc[:split], y.iloc[:split],
-              X.iloc[split:], y.iloc[split:])
-    path = str(tmp_path / "test_model.pkl")
-    model.save(path)
-    loaded = LinearRegressionModel.load(path)
-    np.testing.assert_allclose(
-        model.predict(X.iloc[split:]),
-        loaded.predict(X.iloc[split:]),
-    )
+def test_curve_covers_ages_and_keeps_falling(model, vehicles):
+    curve = model.forecast_curve(vehicles.head(20))
+    assert len(curve) == 20 * 54
+    assert (curve["age"].min(), curve["age"].max()) == (12, 65)
+    average = curve.groupby("age")["retention"].mean()
+    assert average[65] < average[54] < average[36] < average[12]
+    np.testing.assert_allclose(curve["price"], curve["retention"] * curve["vehicleValueAmount"])
 
 
-# ── UVPM wrapper tests ────────────────────────────────────────────────────────
-
-def test_uvpm_score_panel_adds_columns(synthetic_df, X_y, tmp_path):
-    from models.uvpm import UVPM
-    X, y  = X_y
-    model = LinearRegressionModel()
-    split = int(len(X) * 0.8)
-    model.fit(X.iloc[:split], y.iloc[:split],
-              X.iloc[split:], y.iloc[split:])
-
-    path = str(tmp_path / "model.pkl")
-    model.save(path)
-
-    sponsor_map = {"bmw": 0, "hyundai": 1, "gm financial": 2}
-    uvpm = UVPM.from_champion(path, sponsor_map)
-    scored = uvpm.score_panel(synthetic_df)
-
-    assert "spotPrice" in scored.columns
-    assert "spotPriceSource" in scored.columns
-    assert scored["spotPrice"].notna().all()
-    assert scored["spotPriceSource"].isin(["observed", "predicted"]).all()
+def test_thin_old_sales_of_one_maker_do_not_lift_the_others(vehicles):
+    """Old sales come from one steeply depreciating maker, as Nissan's do in the real data."""
+    sales = auction_sales(vehicles)
+    sales = sales[(sales["group"] == "NISSAN") | (sales["age"] < 45)].copy()
+    sales.loc[sales["group"] == "NISSAN", "retention"] -= 0.006 * (sales["age"] - 14)
+    sales = sales[sales["retention"] > 0.1]
+    fords = vehicles[vehicles["make"] == "FORD"].head(20)
+    average = RetentionModel().fit(sales).forecast_curve(fords).groupby("age")["retention"].mean()
+    assert average[65] < average[54] < average[45]
 
 
-def test_uvpm_observed_rows_use_liquidation(synthetic_df, X_y, tmp_path):
-    """Return rows (zeroBalanceCode==3) must use totalLiquidationProceeds as spotPrice."""
-    from models.uvpm import UVPM
-    X, y  = X_y
-    model = LinearRegressionModel()
-    split = int(len(X) * 0.8)
-    model.fit(X.iloc[:split], y.iloc[:split],
-              X.iloc[split:], y.iloc[split:])
-    path = str(tmp_path / "model.pkl")
-    model.save(path)
-    uvpm   = UVPM.from_champion(path, {"bmw": 0, "hyundai": 1, "gm financial": 2})
-    scored = uvpm.score_panel(synthetic_df)
-
-    observed = scored[scored["spotPriceSource"] == "observed"]
-    np.testing.assert_allclose(
-        observed["spotPrice"].values,
-        observed["totalLiquidationProceeds"].values,
-    )
+def test_support_flags(model, vehicles):
+    odd = vehicles.head(3).copy()
+    odd["make"] = ["NISSAN", "FORD", "KIA"]
+    odd["make_model"] = ["NISSAN ONE", "FORD NEW", "KIA NEW"]
+    odd["group"] = ["NISSAN", "FORD", None]
+    curve = model.forecast_curve(odd)
+    assert curve["retention"].notna().all()
+    at_40 = curve[curve["age"] == 40]["support"].tolist()
+    assert at_40 == ["ok", "no_sales_for_model", "no_sales_for_make"]
+    assert curve[curve["age"] == 60]["support"].iloc[0] == "few_sales_at_age"
 
 
-def test_uvpm_save_load_roundtrip(synthetic_df, X_y, tmp_path):
-    from models.uvpm import UVPM
-    X, y  = X_y
-    model = LinearRegressionModel()
-    split = int(len(X) * 0.8)
-    model.fit(X.iloc[:split], y.iloc[:split],
-              X.iloc[split:], y.iloc[split:])
-    model_path = str(tmp_path / "model.pkl")
-    model.save(model_path)
-
-    sponsor_map = {"bmw": 0, "hyundai": 1}
-    uvpm = UVPM.from_champion(model_path, sponsor_map)
-    uvpm_path = str(tmp_path / "uvpm.pkl")
-    uvpm.save(uvpm_path)
-
-    loaded = UVPM.load(uvpm_path)
-    np.testing.assert_allclose(
-        uvpm.predict_spot(synthetic_df),
-        loaded.predict_spot(synthetic_df),
-    )
+def test_price_shock_moves_only_listed_months(model, vehicles):
+    base = model.forecast_curve(vehicles.head(5))
+    month = base["month"].iloc[30]
+    number = (month.year - 2000) * 12 + month.month - 1
+    shocked = model.forecast_curve(vehicles.head(5), pd.Series({number: np.log(0.9)}))
+    ratio = shocked["retention"] / base["retention"]
+    np.testing.assert_allclose(ratio, np.where(base["month"] == month, 0.9, 1.0))
 
 
-# ── GAMLayer tests ────────────────────────────────────────────────────────────
-
-def test_gam_layer_fit_predict(X_y):
-    from models.gam_layer import GAMLayer
-    X, y  = X_y
-    split = int(len(X) * 0.7)
-    gam   = GAMLayer(lam=10.0, max_samples=None)
-    gam.fit(X.iloc[:split], y.iloc[:split], X.iloc[split:], y.iloc[split:])
-    preds = gam.predict(X.iloc[split:])
-    assert preds.shape == (len(X) - split,)
-    assert (preds >= 0).all()
+def test_backtest_uses_only_the_past(vehicles, monkeypatch):
+    """Changing prices after an origin must not change the forecast made at it."""
+    monkeypatch.setattr("uvpm.training.FIRST_ORIGIN", 252)
+    monkeypatch.setattr("uvpm.training.ORIGIN_STEP", 24)
+    sales = auction_sales(vehicles)
+    changed = sales.copy()
+    changed.loc[changed["sale_month"] > 252, "retention"] *= 0.8
+    before, after = (r[r["origin"] == 252]["forecast"] for r in map(backtest, [sales, changed]))
+    np.testing.assert_allclose(before, after)
 
 
-def test_gam_layer_predict_with_meta(X_y):
-    from models.gam_layer import GAMLayer
-    X, y  = X_y
-    split = int(len(X) * 0.7)
-    gam   = GAMLayer(lam=10.0, max_samples=None)
-    gam.fit(X.iloc[:split], y.iloc[:split], X.iloc[split:], y.iloc[split:])
-    meta  = gam.predict_with_meta(X.iloc[split:])
-    expected_cols = [
-        "gam_predicted_price", "gam_confidence_lower", "gam_confidence_upper",
-        "gam_confidence_width", "gam_age_effect", "gam_seasoning_effect",
-    ]
-    for col in expected_cols:
-        assert col in meta.columns, f"Missing column: {col}"
-    assert len(meta) == len(X) - split
-    # CI width should be positive
-    assert (meta["gam_confidence_width"] > 0).all()
+def test_bands_and_release_gate(vehicles, model, tmp_path, monkeypatch):
+    monkeypatch.setattr("uvpm.training.ORIGIN_STEP", 24)
+    results = backtest(auction_sales(vehicles))
+    bands = calibrate_bands(results)
+    assert (bands["low"] < 0).all() and (bands["high"] > 0).all()
+    assert check_release(results.assign(forecast=results["retention"])) == []
+    assert check_release(results.assign(forecast=results["retention"] + 0.2))
 
-
-def test_gam_layer_save_load(tmp_path, X_y):
-    from models.gam_layer import GAMLayer
-    X, y  = X_y
-    split = int(len(X) * 0.8)
-    gam   = GAMLayer(lam=10.0, max_samples=None)
-    gam.fit(X.iloc[:split], y.iloc[:split], X.iloc[split:], y.iloc[split:])
-    path  = str(tmp_path / "gam.pkl")
-    gam.save(path)
-    loaded = GAMLayer.load(path)
-    np.testing.assert_allclose(
-        gam.predict(X.iloc[split:]),
-        loaded.predict(X.iloc[split:]),
-    )
-
-
-# ── GAMXGBStack tests ─────────────────────────────────────────────────────────
-
-def test_gam_xgb_stack_fit_predict(X_y):
-    from models.gam_xgb_stack import GAMXGBStack
-    X, y  = X_y
-    split = int(len(X) * 0.7)
-    stack = GAMXGBStack(gam_lam=10.0, gam_max_samples=None, n_oof_folds=2)
-    stack.fit(X.iloc[:split], y.iloc[:split], X.iloc[split:], y.iloc[split:])
-    preds = stack.predict(X.iloc[split:])
-    assert preds.shape == (len(X) - split,)
-    assert (preds >= 0).all()
-
-
-def test_gam_xgb_stack_save_load(tmp_path, X_y):
-    from models.gam_xgb_stack import GAMXGBStack
-    X, y  = X_y
-    split = int(len(X) * 0.8)
-    stack = GAMXGBStack(gam_lam=10.0, gam_max_samples=None, n_oof_folds=2)
-    stack.fit(X.iloc[:split], y.iloc[:split], X.iloc[split:], y.iloc[split:])
-    path  = str(tmp_path / "stack.pkl")
-    stack.save(path)
-    loaded = GAMXGBStack.load(path)
-    np.testing.assert_allclose(
-        stack.predict(X.iloc[split:]),
-        loaded.predict(X.iloc[split:]),
-    )
-
-
-# ── Backtest framework tests ──────────────────────────────────────────────────
-
-def test_backtest_random_cv(synthetic_df, X_y):
-    from training.backtest import run_random_cv
-    from models.candidates import LinearRegressionModel
-    X, y = X_y
-    rows = run_random_cv(
-        synthetic_df, X, y,
-        model_factory=LinearRegressionModel,
-        model_name="Linear",
-        n_folds=2,
-    )
-    assert len(rows) == 2
-    for row in rows:
-        assert row["mae"] > 0
-        assert row["model"] == "Linear"
-        assert row["cv_type"] == "random_cv"
-
-
-def test_backtest_walkforward_no_date(synthetic_df, X_y):
-    """Walk-forward falls back gracefully when no date column is present."""
-    from training.backtest import run_walkforward_cv
-    from models.candidates import LinearRegressionModel
-    X, y = X_y
-    df_no_date = synthetic_df.drop(
-        columns=["reportingPeriodBeginningDate"], errors="ignore"
-    )
-    rows = run_walkforward_cv(
-        df_no_date, X, y,
-        model_factory=LinearRegressionModel,
-        model_name="Linear",
-        n_folds=2,
-    )
-    assert len(rows) >= 1
-
-
-def test_run_backtest_returns_dataframe(synthetic_df, X_y):
-    from training.backtest import run_backtest
-    from models.candidates import LinearRegressionModel
-    X, y = X_y
-    result = run_backtest(
-        synthetic_df, X, y,
-        model_factories={"Linear": LinearRegressionModel},
-        n_wf_folds=2,
-        n_cv_folds=2,
-    )
-    assert isinstance(result, pd.DataFrame)
-    assert "mae" in result.columns
-    assert set(result["model"].unique()) == {"Linear"}
+    model.bands = bands
+    loaded = RetentionModel.load(model.save(str(tmp_path / "m.pkl")))
+    curve = loaded.forecast_curve(vehicles.head(5))
+    assert (curve["retention_low"] < curve["retention"]).all()
+    assert (curve["retention"] < curve["retention_high"]).all()

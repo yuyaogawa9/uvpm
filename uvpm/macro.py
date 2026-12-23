@@ -1,10 +1,8 @@
 """
-data/macro.py
-~~~~~~~~~~~~~
 Economic series from FRED, used for what-if scenarios on the retention forecast.
 
 They are not in the baseline forecast: no series improved it out of sample.
-See "Retention forecast model" in README.md.
+See "Choices" in README.md.
 """
 
 import numpy as np
