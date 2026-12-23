@@ -68,13 +68,13 @@ Average error in points of MSRP, for the 10 dates since January 2022:
 
 | Months ahead | This model | In dollars | XGBoost | Average over- or under-forecast | Sales inside the 90% range |
 |---|---|---|---|---|---|
-| 1-3 | 4.3 | $1,905 | 5.5 | +0.1 | 90% |
-| 4-6 | 4.4 | $1,944 | 5.5 | +0.4 | 91% |
-| 7-12 | 4.7 | $2,125 | 5.7 | +0.9 | 88% |
-| 13-18 | 5.0 | $2,263 | 5.9 | +0.8 | 81% |
-| 19-24 | 5.2 | $2,386 | 5.8 | +1.5 | 76% |
-| 25-36 | 5.5 | $2,573 | 6.2 | +1.4 | 69% |
-| 37-48 | 6.1 | $2,969 | 6.7 | +2.0 | 41% |
+| 1-3 | 4.3 | $1,904 | 5.4 | -0.1 | 91% |
+| 4-6 | 4.5 | $2,012 | 5.4 | +0.4 | 90% |
+| 7-12 | 4.7 | $2,116 | 5.6 | +0.8 | 88% |
+| 13-18 | 5.0 | $2,278 | 5.8 | +0.8 | 82% |
+| 19-24 | 5.2 | $2,378 | 5.7 | +1.5 | 77% |
+| 25-36 | 5.4 | $2,530 | 6.1 | +1.4 | 74% |
+| 37-48 | 6.0 | $2,913 | 6.5 | +2.1 | 52% |
 
 Including the 2020-21 dates, errors are 5.0 to 7.0 points: no model here foresaw the 2021 boom.
 
@@ -140,4 +140,6 @@ averages since 1993: use them for what-if questions, not to improve the forecast
   has no sale.
 - **Buyouts coded as returns are dropped:** price within $1 of the contract residual, up to a fifth
   of VW/Audi returns in a year.
+- **Nissan and Infiniti sales before September 2018 are dropped** (2,310 of them). Nearly all of
+  the prices before August 2018 are about a third of a normal price.
 - **The latest filing month is dropped,** because proceeds are still being posted.

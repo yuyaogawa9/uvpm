@@ -21,6 +21,7 @@ MAKER_GROUPS = {
 }
 EV_NAMES = r"\bEV\b|EUV|LYRIQ|MACH|TRON|ID\.4|LEAF|ARIYA|LIGHTNING|BZ4X"
 RETENTION_RANGE = (0.15, 1.5)    # outside this a price is a partial posting or an error
+NISSAN_PRICES_START = pd.Timestamp("2018-09-01")
 
 # The same vehicle is often filed under two trusts, hence GROUP BY. The two can disagree on
 # status (one stops reporting before the sale), so the most informative one is used.
@@ -88,6 +89,8 @@ def auction_sales(vehicles: pd.DataFrame) -> pd.DataFrame:
     is_buyout = (df["totalLiquidationProceeds"] - df["contractResidualAmount"]).abs() < 1
     # Proceeds are still being posted in the latest filing month
     is_posted = df["sale_month"] < df["sale_month"].max()
-    keep = (~is_buyout & is_posted & df["age"].between(MIN_AGE, MAX_AGE)
+    # Nissan's proceeds in the first filings are about a third of a normal price
+    is_wrong = (df["group"] == "NISSAN") & (df["terminationDate"] < NISSAN_PRICES_START)
+    keep = (~is_buyout & is_posted & ~is_wrong & df["age"].between(MIN_AGE, MAX_AGE)
             & df["retention"].between(*RETENTION_RANGE))
     return df[keep].reset_index(drop=True)

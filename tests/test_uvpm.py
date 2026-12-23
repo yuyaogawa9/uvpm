@@ -68,6 +68,12 @@ def test_buyouts_and_latest_month_are_not_sales(vehicles):
     assert sales["terminationDate"].max() < df["terminationDate"].max()
 
 
+def test_wrong_early_nissan_prices_are_dropped(vehicles):
+    first_sale = auction_sales(vehicles).groupby("make")["terminationDate"].min()
+    assert first_sale["NISSAN"] == pd.Timestamp("2018-09-01")
+    assert first_sale["FORD"] < pd.Timestamp("2017-12-01")
+
+
 def test_shipped_model_prices_a_new_lease(vehicles):
     """Loads the released model.pkl, and fails if scikit-learn does not match it."""
     lease = vehicles.head(1).assign(make="NISSAN", make_model="NISSAN ROGUE AWD", group="NISSAN")

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "uvpm"
-version = "1.0.0"
+version = "1.0.1"
 description = "Used Vehicle Price Model: auction value forecasts from auto lease ABS data"
 requires-python = ">=3.11"
 dependencies = [
