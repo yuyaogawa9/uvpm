@@ -54,3 +54,7 @@ VEHICLE_TYPE_MAP = {
     "7": "Convertible",
     "8": "Wagon",
 }
+
+# ── Retention forecast model (models/retention.py) ────────────────────────────
+MIN_AGE, MAX_AGE = 12, 65        # vehicle age in months since origination
+MARKET_REVERSION = 0.95          # monthly persistence of the market index gap to its average
