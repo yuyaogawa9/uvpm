@@ -8,7 +8,7 @@ from 12 to 65 months. It is trained on returned vehicles in auto lease ABS filin
 The trained model comes with the package. No data or credentials are needed.
 
 ```
-uvpm @ git+https://github.com/yuyaogawa9/uvpm@9c7d546d35761493444c3cb4851b6e98eb37e98a
+uvpm @ git+https://github.com/yuyaogawa9/uvpm@3560cc46179e8520a90012a7508aec6de3fe5f13
 ```
 
 ```python
