@@ -8,7 +8,7 @@ from 12 to 65 months. It is trained on returned vehicles in auto lease ABS filin
 The trained model comes with the package. No data or credentials are needed.
 
 ```
-uvpm @ git+https://github.com/yuyaogawa9/uvpm@v1.0.0
+uvpm @ git+https://github.com/yuyaogawa9/uvpm@9c7d546d35761493444c3cb4851b6e98eb37e98a
 ```
 
 ```python
@@ -37,8 +37,8 @@ pytest
 ```
 
 `train` replaces `uvpm/model.pkl`; set `UVPM_MODEL_PATH` to change that. To release a new model:
-raise `version` in `pyproject.toml`, commit it with the new `model.pkl`, and tag the commit. Other
-projects keep the old model until they change the tag they install.
+raise `version` in `pyproject.toml`, commit it with the new `model.pkl`, and update the commit hash
+above. Other projects keep the old model until they change the hash they install.
 
 | Module | Contents |
 |---|---|
