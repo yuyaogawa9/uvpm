@@ -3,7 +3,29 @@
 Forecasts the auction value of leased vehicles, as a share of MSRP and in dollars, at every age
 from 12 to 65 months. It is trained on returned vehicles in auto lease ABS filings.
 
-## Quickstart
+## Use it in another project
+
+The trained model comes with the package. No data or credentials are needed.
+
+```
+uvpm @ git+https://github.com/yuyaogawa9/uvpm@v1.0.0
+```
+
+```python
+import pandas as pd
+from uvpm.data import add_features
+from uvpm.model import RetentionModel
+
+lease = pd.DataFrame([{
+    "assetNumber": "example", "vehicleManufacturerName": "NISSAN", "vehicleModelName": "ROGUE AWD",
+    "vehicleModelYear": 2026, "vehicleValueAmount": 40_000, "originalLoanTerm": 36,
+    "originationDate": pd.Timestamp("2026-11-01"), "originalLoanAmount": 37_000,
+    "baseResidualAmount": 21_500, "contractResidualAmount": 24_500,
+}])
+curve = RetentionModel.load().forecast_curve(add_features(lease))
+```
+
+## Retrain and score
 
 ```bash
 pip install -e ".[dev]"
@@ -14,16 +36,9 @@ python -m uvpm.training score --out curves.parquet   # every active lease, ages 
 pytest
 ```
 
-The model is saved to `outputs/uvpm.pkl`; set `UVPM_MODEL_PATH` to change that. From Python:
-
-```python
-from uvpm.data import load_vehicles
-from uvpm.model import RetentionModel
-
-model = RetentionModel.load()
-vehicles = load_vehicles().head(1000)
-curves = model.forecast_curve(vehicles)   # one row per vehicle and age
-```
+`train` replaces `uvpm/model.pkl`; set `UVPM_MODEL_PATH` to change that. To release a new model:
+raise `version` in `pyproject.toml`, commit it with the new `model.pkl`, and tag the commit. Other
+projects keep the old model until they change the tag they install.
 
 | Module | Contents |
 |---|---|
@@ -55,10 +70,10 @@ Average error in points of MSRP, for the 10 dates since January 2022:
 |---|---|---|---|---|---|
 | 1-3 | 4.3 | $1,905 | 5.5 | +0.1 | 90% |
 | 4-6 | 4.4 | $1,944 | 5.5 | +0.4 | 91% |
-| 7-12 | 4.7 | $2,125 | 5.8 | +0.9 | 88% |
+| 7-12 | 4.7 | $2,125 | 5.7 | +0.9 | 88% |
 | 13-18 | 5.0 | $2,263 | 5.9 | +0.8 | 81% |
 | 19-24 | 5.2 | $2,386 | 5.8 | +1.5 | 76% |
-| 25-36 | 5.5 | $2,573 | 6.3 | +1.4 | 69% |
+| 25-36 | 5.5 | $2,573 | 6.2 | +1.4 | 69% |
 | 37-48 | 6.1 | $2,969 | 6.7 | +2.0 | 41% |
 
 Including the 2020-21 dates, errors are 5.0 to 7.0 points: no model here foresaw the 2021 boom.
@@ -92,7 +107,11 @@ more fleet supply, or derive it from economic drivers. Inventory is relative to 
 ```python
 import numpy as np
 import pandas as pd
+from uvpm.data import load_vehicles
 from uvpm.macro import driver_sensitivities, load_macro
+from uvpm.model import RetentionModel
+
+model, vehicles = RetentionModel.load(), load_vehicles().head(1000)
 
 effect = driver_sensitivities(load_macro())     # new_car_price about 1.1, inventory about -0.1
 shock = effect["new_car_price"] * np.log(0.98)  # incentives cut new-car prices by 2%

@@ -1,5 +1,7 @@
 """Tests for the model. Synthetic data, no network."""
 
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -64,6 +66,16 @@ def test_buyouts_and_latest_month_are_not_sales(vehicles):
     sales = auction_sales(df)
     assert not sales["assetNumber"].isin(df["assetNumber"].iloc[:50]).any()
     assert sales["terminationDate"].max() < df["terminationDate"].max()
+
+
+def test_shipped_model_prices_a_new_lease(vehicles):
+    """Loads the released model.pkl, and fails if scikit-learn does not match it."""
+    lease = vehicles.head(1).assign(make="NISSAN", make_model="NISSAN ROGUE AWD", group="NISSAN")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        curve = RetentionModel.load().forecast_curve(lease)
+    assert (curve["retention_low"] < curve["retention_high"]).all()
+    assert curve["retention"].between(0.1, 1.2).all()
 
 
 def test_logit_round_trip():
